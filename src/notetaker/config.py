@@ -11,6 +11,8 @@ class Config:
     camera: str = "replay"
     replay_dir: str = "evaluation/replay"
     provider: str = "disabled"
+    model_id: str = "note-metadata"
+    model_revision: str = "unversioned"
     model_path: str = ""
     model_size: int = 336
     strategy: str = "full"
@@ -40,6 +42,12 @@ def load_config(path: str | Path) -> Config:
         raise ValueError("camera must be replay or picamera2")
     if config.provider not in {"disabled", "fake", "hailo"}:
         raise ValueError("provider must be disabled, fake, or hailo")
+    for name in ("model_id", "model_revision"):
+        value = getattr(config, name)
+        if not isinstance(value, str) or not value.strip() or len(value) > 100:
+            raise ValueError(f"{name} must contain 1–100 characters")
+        if any(character.isspace() or character in "/@" for character in value):
+            raise ValueError(f"{name} cannot contain whitespace, / or @")
     if config.strategy not in {"full", "tiles"}:
         raise ValueError("strategy must be full or tiles")
     if config.inference_timeout <= 0 or config.stable_seconds <= 0:

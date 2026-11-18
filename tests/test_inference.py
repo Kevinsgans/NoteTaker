@@ -70,3 +70,37 @@ def test_malformed_output_clears_context(fake_hailo, tmp_path, page_image, monke
         assert Model.clears == 1
     finally:
         provider.close()
+
+
+def test_model_descriptor_records_config_and_artifact(tmp_path):
+    import hashlib
+
+    from notetaker.inference import model_descriptor
+
+    model = tmp_path / "model.hef"
+    model.write_bytes(b"test compiled artifact")
+    config = Config(
+        provider="hailo", model_path=str(model), model_id="qwen-vlm", model_revision="revision-2"
+    )
+    descriptor = model_descriptor(config)
+    assert descriptor["id"] == "hailo/qwen-vlm@revision-2"
+    assert descriptor["config_fingerprint"] == config.fingerprint()
+    assert descriptor["model_sha256"] == hashlib.sha256(model.read_bytes()).hexdigest()
+    assert descriptor["enabled"] and not descriptor["synthetic"]
+    model.unlink()
+    missing = model_descriptor(config)
+    assert missing["model_sha256"] is None
+    assert missing["model_file_error"] == "FileNotFoundError"
+    assert model_descriptor(Config(provider="fake"))["synthetic"]
+    assert not model_descriptor(Config())["enabled"]
+
+
+@pytest.mark.parametrize("field", ["model_id", "model_revision"])
+@pytest.mark.parametrize("value", ["", "two words", "a/b", "a@b", "x" * 101])
+def test_config_rejects_ambiguous_model_identity(tmp_path, field, value):
+    from notetaker.config import load_config
+
+    path = tmp_path / "config.toml"
+    path.write_text(f"{field}={json.dumps(value)}")
+    with pytest.raises(ValueError):
+        load_config(path)

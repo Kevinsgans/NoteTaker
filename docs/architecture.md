@@ -22,6 +22,10 @@ At startup, complete orphan directories are checksum-validated and registered id
 
 A new crop writes a new immutable derived image, then atomically changes the page pointer and job generation. Old images remain available on disk. Completion of an old generation cannot update a new crop. Explicit manual title/tag values, including empty values, always take precedence over model proposals. Inference never edits manual descriptions or course labels.
 
+Each execution has a durable run UUID, and each worker claim gets a separate claim token. A job completes only while its generation, run UUID, token, and running state still match. The worker claims the image path and course in the same transaction, so recropping cannot replace the input between claim and execution. Run history stores validated output, errors, attempts, model identity, and timings. Human edits, search indexing, and completion use serialized SQLite write transactions. A client request UUID links to its original run for replay; it cannot be reused for another page or model.
+
+An explicit requested model is checked before a job is claimed. If service configuration changes while work is queued, a request for the previous model fails with an explanation instead of silently using the new backend. The model catalog describes startup configuration; successful inference records the worker descriptor captured when the provider loads.
+
 Retries are bounded: camera reconnect tries three times, interrupted running jobs are requeued up to three attempts, and the inference supervisor pauses after three consecutive failures until a user retries. A 60-second deadline terminates and replaces a hung model process. Camera health reports a stopped worker; restart the service after fixing the camera. Persisted pages remain usable. Use one Uvicorn worker and one service instance per data directory.
 
 SQLite/fsync checks validate process-crash recovery. Actual power-loss durability depends on filesystem and storage-controller behavior; a real Pi power-cut test is still required.
@@ -32,6 +36,10 @@ All routes, including images and static UI files, require HTTP Basic authenticat
 
 | Method / route | Contract |
 | --- | --- |
+| GET `/api/models` | Configured backend, revision, configuration fingerprint, and artifact hash |
+| POST `/api/pages/{id}/inference` | `{request_id, model_id}`; HTTP 202 and persistent job Location |
+| GET `/api/jobs/{id}` | Historical job status, attempts, errors, validated output, and execution provenance |
+| GET `/api/openapi.json` | Authenticated request and response schemas |
 | GET `/api/status`, `/api/preview` | Worker health and latest JPEG |
 | PUT `/api/settings` | `{course, auto_capture}`; session settings |
 | POST `/api/capture` | `{force, event_id?}`; optional UUID for idempotent client retries; returns a durably saved page |
@@ -50,3 +58,5 @@ Start with the supported Qwen2-VL-2B-Instruct HEF through HailoRT's Python VLM A
 Input is a saved page and course context. Output must be JSON with a title up to 160 characters and up to five nonempty tags, each at most 60 characters. Empty title/tags are allowed. Invalid output fails the job without changing indexed metadata. Context is cleared after each request. Do not send ordinary Ollama VLM requests: Hailo's Ollama layer does not imply VLM support.
 
 References: [Hailo VLM example](https://github.com/hailo-ai/hailo-apps/blob/main/.github/instructions/gen-ai-development.md), [Hailo GenAI usage](https://github.com/hailo-ai/hailo_model_zoo_genai/blob/main/docs/USAGE.rst), [Pi camera software](https://www.raspberrypi.com/documentation/computers/camera_software.html).
+
+See [Inference API](inference-api.md) for the request replay contract, model identity, migration behavior, and a complete isolated demonstration.

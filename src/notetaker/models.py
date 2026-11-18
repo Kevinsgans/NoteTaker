@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
@@ -15,6 +15,36 @@ class Metadata(BaseModel):
             raise ValueError("tags must contain 1–60 characters")
         self.tags = list(dict.fromkeys(self.tags))
         return self
+
+
+class ModelDescriptor(BaseModel):
+    id: str
+    provider: str
+    model_id: str
+    model_revision: str
+    config_fingerprint: str
+    model_sha256: str | None
+    model_file_error: str | None
+    synthetic: bool
+    enabled: bool
+    strategy: str
+    input_size: int
+
+
+class InferenceJob(BaseModel):
+    id: str
+    page_id: str
+    generation: int
+    status: Literal["queued", "running", "completed", "failed", "disabled", "superseded"]
+    queued: float
+    started: float | None
+    finished: float | None
+    attempts: int
+    error: str | None
+    requested_model_id: str | None
+    model: ModelDescriptor | None
+    metadata: Metadata | None
+    metrics: dict
 
 
 class CameraSource(Protocol):

@@ -73,6 +73,8 @@ def provenance(config):
         "packages": packages,
         "config_sha256": config.fingerprint(),
         "provider": config.provider,
+        "model_id": config.model_id,
+        "model_revision": config.model_revision,
         "model_sha256": model_hash,
         "model_file_error": model_error,
         "hardware": hardware,

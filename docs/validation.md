@@ -1,4 +1,14 @@
-# Development validation — 2026-10-06
+# Inference service validation on November 18 2026
+
+The development Mac ran Python 3.14.6. The complete suite passed **55 tests**. Ruff lint and format checks passed, and the source distribution and wheel built successfully. The test-client deprecation warning recorded below is still present.
+
+New regression coverage includes migration from the earlier job schema, persistent request replay and conflicts, concurrent submissions, model selection after reconfiguration, stale crop/run/attempt completion, actual model identity, authenticated schemas, and first-capture timing that excludes subsequent runs.
+
+The real local HTTP service passed `uv run scripts/api_demo.py`. It used a generated image and the synthetic metadata backend. Capture, HTTP 202 submission, polling, request replay, manual correction, metadata regeneration, and search completed successfully. Report fields `request_replayed`, `manual_title_preserved`, and `authenticated_openapi` were all true. Artifacts are under ignored `data/api-demo/`.
+
+These results establish the local service workflow and recovery contracts. Hardware inference quality and Pi performance still require the measurements listed below. The new endpoint contracts and demo are documented in [Inference API](inference-api.md).
+
+## Earlier scanner validation on October 6 2026
 
 These results were obtained on the development Mac (ARM64, Python 3.14.6). Camera input was a generated printed-text image, not handwriting. Hailo inference was mocked/faked for integration tests. These observations do not establish Raspberry Pi performance, real handwriting accuracy, or achievement of the portfolio targets.
 

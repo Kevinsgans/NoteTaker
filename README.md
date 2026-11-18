@@ -1,67 +1,35 @@
-# Wrist Paddle
+# NoteTaker
 
-Move your right hand left and right to steer a paddle on the Pi display. Keep the ball in play for as many returns as you can. The first version needs one player, one camera, and one screen.
+NoteTaker captures handwritten notes, preserves the source images, and turns model suggestions into editable, searchable metadata. It combines an authenticated FastAPI service, a durable SQLite job queue, isolated camera and inference workers, and a measured evaluation workflow.
 
-**Play on your Mac:** from this repository, run:
+## Inference service
 
-```bash
-uv run --extra game wrist-paddle
-```
-
-Move the mouse horizontally, press **Space** to serve, and **Esc** to quit. Each paddle return earns one point; a miss ends the round. Press Space again to replay. The best score lasts for the session. The game dependencies are optional for [NoteTaker](#existing-project-notetaker).
-
-**Status:** mouse mode and game logic tested locally. The Pi wrist adapter is implemented; physical camera tracking and Hailo-10H performance are not yet verified.
-
-## First experiment: can the camera follow your wrist?
-
-Use the Raspberry Pi 5, Camera Module 3, and AI HAT+ 2. With the full Hailo application stack installed, run the following **on the Pi, from the hailo-apps checkout**. These commands run the upstream pose demo, not the game:
+API clients can discover the configured model, submit metadata work with an idempotency UUID, poll persistent job history, and inspect model provenance and stage timings. Capture and manual correction keep working when inference fails. Completed metadata is validated before it enters the search index.
 
 ```bash
-source setup_env.sh
-hailo-pose --arch hailo10h --list-models
+uv sync --locked
+mkdir -p data
+set -o pipefail
+uv run scripts/api_demo.py 2>&1 | rg '\[notetaker\]' > data/api-demo-debug.log
 ```
 
-If a compatible pose model is available and installed, start the camera demo:
+The isolated demo runs capture, asynchronous inference, request replay, human correction, regeneration, and search against the real local service. It writes a synthetic-provider report to `data/api-demo/report.json`. See the [API contract and examples](docs/inference-api.md).
 
-```bash
-hailo-pose --arch hailo10h --input rpi --show-fps
-```
+| Interface | Purpose |
+| --- | --- |
+| `GET /api/models` | Discover the configured backend and model identity |
+| `POST /api/pages/{id}/inference` | Submit metadata work and receive HTTP 202 plus a job URL |
+| `GET /api/jobs/{id}` | Poll persisted status, output, errors, attempts, and timings |
+| `GET /api/openapi.json` | Read authenticated request and response schemas |
+| Capture, search, corrections, and recrop | Use the original browser workflow or its REST endpoints |
 
-Stand facing the camera and move one wrist across the frame. Confirm the demo follows it and record the model name and displayed FPS. The [pose README](https://github.com/hailo-ai/hailo-apps/blob/main/hailo_apps/python/pipeline_apps/pose_estimation/README.md) illustrates older Hailo devices, so verify the model for the **10H** before building around it. If no compatible model is listed, continue with mouse input on the Mac while resolving device support. See the [Hailo run guide](https://github.com/hailo-ai/hailo-apps/blob/main/doc/user_guide/running_applications.md) for setup and CLI options.
-
-## Play using your wrist on the Pi
-
-After the upstream demo works, stop it with Ctrl+C to free the camera. In the terminal with the Hailo environment still active, save its interpreter path, then change to **this project's checkout** and launch the game:
-
-```bash
-POSE_PYTHON="$(command -v python)"
-cd /path/to/NoteTaker
-uv run --extra game wrist-paddle --input pose --pose-python "$POSE_PYTHON"
-```
-
-Replace the checkout path with your local directory. Use the Pi desktop/display. The game runs its pose worker in the Hailo environment and keeps Pygame in the project's environment. If the upstream demo required a specific Hailo-10H pose model, pass the same `--hef-path /path/to/model.hef` here.
-
-Face the camera as the only player and press Space. Move your right wrist left or right. The Python [pose callback](https://github.com/hailo-ai/hailo-apps/blob/main/hailo_apps/python/pipeline_apps/pose_estimation/pose_estimation.py) supplies person-relative wrist coordinates; the adapter converts them to frame coordinates, and the game mirrors and smooths them. If the wrist disappears for half a second, play pauses. Show your wrist again to resume. In pose mode the FPS readout counts pose callbacks received per second; in mouse mode it shows display FPS.
-
-To record the tracking status and score during a playtest (from the same terminal):
-
-```bash
-uv run --extra game wrist-paddle --input pose --pose-python "$POSE_PYTHON" 2>&1 | rg --line-buffered '\[wrist_paddle\]' > wrist-paddle-debug.log
-```
-
-Run the game logic and adapter tests with `uv run pytest -q tests/test_paddle.py`.
-
-**First playtest:** finish a round using only your wrist after pressing Start. Check that moving left and right reaches both edges, one return gives exactly one point, and briefly stepping out of view pauses play without costing a round. Record one minute of play with the observed pose FPS and any missed or jittery movements. That is enough for the first demo.
-
----
-
-## Existing project: NoteTaker
+## Embedded scanner
 
 A local note scanner for Raspberry Pi 5, Camera Module 3, and AI HAT+ 2. Capture and search work without inference. The original color image is preserved; suggested titles and tags can be corrected.
 
 **Status:** implemented and tested with recorded/synthetic images on a development machine. Pi camera integration and Hailo inference require the hardware smoke test. No coursework accuracy or Pi latency result is claimed.
 
-### Run on a development machine
+## Run on a development machine
 
 Install [uv](https://docs.astral.sh/uv/), then from this directory:
 
@@ -82,7 +50,7 @@ uv run ruff check src tests
 uv run ruff format --check src tests
 ```
 
-### Architecture
+## Architecture
 
 - `camera`: the sole camera owner runs Picamera2 or recorded-image capture in a process. A bounded shared buffer holds only the latest preview.
 - `vision`: CPU OpenCV page detection, quality scoring, stability/rearm logic, and perspective correction.
@@ -93,7 +61,7 @@ uv run ruff format --check src tests
 
 See [architecture and durability](docs/architecture.md), [Pi deployment](docs/pi-setup.md), and [evaluation protocol](evaluation/README.md).
 
-### Debug a complete capture flow
+## Debug a complete capture flow
 
 Run the service, capture a page in the browser, then stop with Ctrl-C:
 
@@ -113,3 +81,7 @@ uv run notetaker benchmark --manifest evaluation/demo.jsonl --queries evaluation
 The demo manifest is explicitly synthetic. Replace it with actual held-out notes before making quality claims. Reports use `null` for unavailable/unmeasured fields.
 
 Development test results, screenshots, synthetic observations, and remaining hardware checks are recorded in [validation.md](docs/validation.md).
+
+## Wrist Paddle
+
+The optional wrist-controlled paddle experiment is documented in [Wrist Paddle](docs/wrist-paddle.md). Run `uv run --extra game wrist-paddle` for mouse mode on a development machine.

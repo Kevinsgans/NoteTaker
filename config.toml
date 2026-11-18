@@ -3,6 +3,9 @@ data_dir = "data"
 camera = "replay"
 replay_dir = "evaluation/replay"
 provider = "disabled"
+# Change these identifiers when deploying a different model or model revision.
+model_id = "note-metadata"
+model_revision = "unversioned"
 course = "Unsorted"
 auto_capture = false
 stable_seconds = 0.75

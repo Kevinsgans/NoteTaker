@@ -8,7 +8,31 @@ import cv2
 import numpy as np
 
 from .models import Metadata
-from .telemetry import resources
+from .telemetry import resources, sha256_file
+
+
+def model_descriptor(config):
+    """Describe the configured backend without loading its optional native runtime."""
+    model_hash = None
+    model_error = None
+    if config.provider == "hailo" and config.model_path:
+        try:
+            model_hash = sha256_file(config.model_path)
+        except OSError as exc:
+            model_error = type(exc).__name__
+    return {
+        "id": f"{config.provider}/{config.model_id}@{config.model_revision}",
+        "provider": config.provider,
+        "model_id": config.model_id,
+        "model_revision": config.model_revision,
+        "config_fingerprint": config.fingerprint(),
+        "model_sha256": model_hash,
+        "model_file_error": model_error,
+        "synthetic": config.provider == "fake",
+        "enabled": config.provider != "disabled",
+        "strategy": config.strategy,
+        "input_size": config.model_size,
+    }
 
 
 def letterbox(image, size):
@@ -136,6 +160,7 @@ class HailoProvider:
 
 def inference_worker(config, requests, responses):
     provider = None
+    descriptor = None
     try:
         while True:
             request = requests.get()
@@ -149,6 +174,7 @@ def inference_worker(config, requests, responses):
                     provider = (
                         HailoProvider(config) if config.provider == "hailo" else FakeProvider()
                     )
+                    descriptor = model_descriptor(config)
                 load_ms = (time.monotonic() - load_start) * 1000
                 metadata, metrics = provider.generate(Path(request["path"]), request["course"])
                 metrics.update(
@@ -156,6 +182,7 @@ def inference_worker(config, requests, responses):
                         "model_load_ms": load_ms,
                         "cold": cold,
                         "worker_total_ms": (time.monotonic() - start) * 1000,
+                        "model": descriptor,
                         **resources(),
                     }
                 )

@@ -6,7 +6,7 @@ import uuid
 from queue import Empty
 
 from .camera import camera_worker
-from .inference import InferenceRunner
+from .inference import InferenceRunner, model_descriptor
 from .models import Metadata
 from .storage import SQLiteRepository
 from .telemetry import event, provenance
@@ -15,6 +15,7 @@ from .telemetry import event, provenance
 class Runtime:
     def __init__(self, config):
         self.config = config
+        self.model = model_descriptor(config)
         self.repo = SQLiteRepository(config.root, config.provider != "disabled")
         self.ctx = mp.get_context("spawn")
         self.stop = self.ctx.Event()
@@ -93,21 +94,25 @@ class Runtime:
                 continue
             job = None
             try:
-                job = self.repo.claim()
+                job = self.repo.claim(self.model)
                 if job is None:
                     self.stop.wait(0.2)
                     continue
-                page = self.repo.get(job["page_id"])
                 self.status["model"] = "running"
                 start = time.monotonic()
                 result = self.runner.run(
-                    self.config.root / page["corrected"], page["course"], self.stop
+                    self.config.root / job["corrected"], job["course"], self.stop
                 )
                 if "error" in result:
                     consecutive_errors += 1
                     self.repo.finish(job, error=result["error"])
                     self.status["model"] = result["error"]
-                    event("inference_failed", page_id=job["page_id"], error=result["error"])
+                    event(
+                        "inference_failed",
+                        page_id=job["page_id"],
+                        job_id=job["run_id"],
+                        error=result["error"],
+                    )
                 else:
                     metrics = result["metrics"]
                     metrics.update(
@@ -118,18 +123,18 @@ class Runtime:
                             "attempt": job["attempts"] + 1,
                         }
                     )
+                    captured = job["page_metrics"].get("capture_started_at")
+                    if captured and job["initial_run"] and job["attempts"] == 0:
+                        metrics["capture_to_searchable_ms"] = (time.time() - captured) * 1000
+                    metrics["inference_to_index_ms"] = (time.monotonic() - start) * 1000
                     committed = self.repo.finish(job, Metadata(**result["metadata"]), metrics)
                     if committed:
-                        metrics["inference_to_index_ms"] = (time.monotonic() - start) * 1000
-                        captured = page["metrics"].get("capture_started_at")
-                        if captured and job["generation"] == 0 and job["attempts"] == 0:
-                            metrics["capture_to_searchable_ms"] = (time.time() - captured) * 1000
-                        with self.repo.connection() as db:
-                            db.execute(
-                                "UPDATE pages SET inference_metrics=? WHERE id=? AND generation=?",
-                                (json.dumps(metrics), job["page_id"], job["generation"]),
-                            )
-                        event("inference_completed", page_id=job["page_id"], **metrics)
+                        event(
+                            "inference_completed",
+                            page_id=job["page_id"],
+                            job_id=job["run_id"],
+                            **metrics,
+                        )
                     else:
                         event("inference_superseded", page_id=job["page_id"])
                     consecutive_errors = 0

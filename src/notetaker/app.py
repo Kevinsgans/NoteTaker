@@ -14,7 +14,10 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import verify
+from .inference import model_descriptor
+from .models import InferenceJob, ModelDescriptor
 from .runtime import Runtime
+from .storage import RequestConflict
 
 
 class CaptureRequest(BaseModel):
@@ -39,8 +42,15 @@ class SettingsRequest(BaseModel):
     auto_capture: bool
 
 
+class InferenceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    request_id: uuid.UUID
+    model_id: str = Field(min_length=1, max_length=256)
+
+
 def create_app(config, runtime=None):
     runtime = runtime or Runtime(config)
+    model = getattr(runtime, "model", None) or model_descriptor(config)
     auth_path = config.root / "auth.json"
     basic = HTTPBasic()
     auth_cache = {}
@@ -103,7 +113,13 @@ def create_app(config, runtime=None):
     async def missing(request, exc):
         from fastapi.responses import JSONResponse
 
-        return JSONResponse({"detail": "Page not found"}, status_code=404)
+        return JSONResponse({"detail": "Page or job not found"}, status_code=404)
+
+    @app.exception_handler(RequestConflict)
+    async def conflict(request, exc):
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse({"detail": str(exc)}, status_code=409)
 
     @app.exception_handler(ValueError)
     async def invalid(request, exc):
@@ -128,6 +144,32 @@ def create_app(config, runtime=None):
     @app.get("/api/status")
     def status():
         return runtime.status
+
+    @app.get("/api/openapi.json", include_in_schema=False)
+    def schema():
+        return app.openapi()
+
+    @app.get("/api/models", response_model=list[ModelDescriptor])
+    def models():
+        return [model]
+
+    @app.post("/api/pages/{page_id}/inference", status_code=202, response_model=InferenceJob)
+    def infer(page_id: uuid.UUID, body: InferenceRequest, response: Response):
+        page_id, request_id = str(page_id), str(body.request_id)
+        job = runtime.repo.requested_job(request_id, page_id, body.model_id)
+        if job is None:
+            if body.model_id != model["id"]:
+                raise HTTPException(404, "Unknown model_id; choose a model from /api/models")
+            if not model["enabled"]:
+                raise HTTPException(409, "Inference is disabled in configuration")
+            job = runtime.repo.submit_inference(page_id, request_id, body.model_id)
+            runtime.status["resume_model"] = True
+        response.headers["Location"] = "/api/jobs/" + job["id"]
+        return job
+
+    @app.get("/api/jobs/{job_id}", response_model=InferenceJob)
+    def job(job_id: uuid.UUID):
+        return runtime.repo.get_job(str(job_id))
 
     @app.get("/api/preview")
     def preview():

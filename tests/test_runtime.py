@@ -46,6 +46,22 @@ def test_replay_capture_and_background_inference(tmp_path, page_image):
         assert page["effective_title"] == "Synthetic demo page"
         assert runtime.preview().startswith(b"\xff\xd8")
         assert page["metrics"]["capture_to_save_ms"] > 0
+        assert page["inference_metrics"]["capture_to_searchable_ms"] > 0
+        original_job = page["inference_job_id"]
+        runtime.repo.retry(page["id"])
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            retried = runtime.repo.get(page["id"])
+            if retried["inference_status"] == "completed":
+                break
+            time.sleep(0.1)
+        assert retried["inference_status"] == "completed"
+        assert retried["inference_job_id"] != original_job
+        assert "capture_to_searchable_ms" not in retried["inference_metrics"]
+        assert (
+            "capture_to_searchable_ms"
+            not in runtime.repo.get_job(retried["inference_job_id"])["metrics"]
+        )
     finally:
         runtime.close()
 

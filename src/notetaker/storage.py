@@ -43,6 +43,10 @@ def fts_query(query):
     return " OR ".join('"' + word + '"' for word in re.findall(r"\w+", query, re.UNICODE)[:32])
 
 
+class RequestConflict(ValueError):
+    pass
+
+
 class SQLiteRepository:
     def __init__(self, root, inference_enabled=True):
         self.root = Path(root)
@@ -66,11 +70,82 @@ class SQLiteRepository:
                     status TEXT NOT NULL, queued REAL NOT NULL, started REAL,
                     finished REAL, attempts INTEGER NOT NULL DEFAULT 0, error TEXT
                 );
+                CREATE TABLE IF NOT EXISTS inference_runs (
+                    id TEXT PRIMARY KEY, page_id TEXT NOT NULL REFERENCES pages(id),
+                    generation INTEGER NOT NULL, status TEXT NOT NULL, queued REAL NOT NULL,
+                    started REAL, finished REAL, attempts INTEGER NOT NULL DEFAULT 0, error TEXT,
+                    requested_model_id TEXT, model TEXT, metadata TEXT, metrics TEXT NOT NULL DEFAULT '{}'
+                );
+                CREATE TABLE IF NOT EXISTS inference_requests (
+                    id TEXT PRIMARY KEY, page_id TEXT NOT NULL REFERENCES pages(id),
+                    model_id TEXT NOT NULL, run_id TEXT NOT NULL REFERENCES inference_runs(id)
+                );
                 CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
                     page_id UNINDEXED, title, tags, description, course,
                     tokenize='unicode61'
                 );
             """)
+            self._migrate_jobs(db)
+
+    def _migrate_jobs(self, db):
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
+        if "run_id" not in columns:
+            db.execute("ALTER TABLE jobs ADD COLUMN run_id TEXT")
+        if "claim_token" not in columns:
+            db.execute("ALTER TABLE jobs ADD COLUMN claim_token TEXT")
+        for row in db.execute("SELECT * FROM jobs WHERE run_id IS NULL").fetchall():
+            run_id = str(uuid.uuid4())
+            page = db.execute("SELECT * FROM pages WHERE id=?", (row["page_id"],)).fetchone()
+            metadata = None
+            if row["status"] == "completed":
+                metadata = json.dumps(
+                    {"title": page["proposed_title"], "tags": json.loads(page["proposed_tags"])}
+                )
+            db.execute(
+                """INSERT INTO inference_runs
+                   (id,page_id,generation,status,queued,started,finished,attempts,error,metadata,metrics)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    run_id,
+                    row["page_id"],
+                    row["generation"],
+                    row["status"],
+                    row["queued"],
+                    row["started"],
+                    row["finished"],
+                    row["attempts"],
+                    row["error"],
+                    metadata,
+                    page["inference_metrics"],
+                ),
+            )
+            db.execute("UPDATE jobs SET run_id=? WHERE page_id=?", (run_id, row["page_id"]))
+
+    def _new_run(self, db, page_id, generation, requested_model_id=None):
+        queued = time.time()
+        status = "queued" if self.inference_enabled else "disabled"
+        previous = db.execute("SELECT run_id FROM jobs WHERE page_id=?", (page_id,)).fetchone()
+        if previous and previous["run_id"]:
+            db.execute(
+                """UPDATE inference_runs SET status='superseded',finished=?,
+                   error='Replaced by a newer page generation or inference run'
+                   WHERE id=? AND status IN ('queued','running','disabled')""",
+                (queued, previous["run_id"]),
+            )
+        run_id = str(uuid.uuid4())
+        db.execute(
+            """INSERT INTO inference_runs
+               (id,page_id,generation,status,queued,requested_model_id) VALUES(?,?,?,?,?,?)""",
+            (run_id, page_id, generation, status, queued, requested_model_id),
+        )
+        db.execute(
+            """INSERT INTO jobs(page_id,generation,status,queued,run_id) VALUES(?,?,?,?,?)
+               ON CONFLICT(page_id) DO UPDATE SET generation=excluded.generation,
+               status=excluded.status,queued=excluded.queued,run_id=excluded.run_id,
+               started=NULL,finished=NULL,attempts=0,error=NULL,claim_token=NULL""",
+            (page_id, generation, status, queued, run_id),
+        )
+        return run_id
 
     @contextmanager
     def connection(self):
@@ -121,10 +196,8 @@ class SQLiteRepository:
         exists = db.execute("SELECT id FROM pages WHERE event_id=?", (m["event_id"],)).fetchone()
         if exists["id"] != m["id"]:
             return exists["id"]
-        db.execute(
-            "INSERT OR IGNORE INTO jobs(page_id,generation,status,queued) VALUES(?,0,?,?)",
-            (m["id"], "queued" if self.inference_enabled else "disabled", time.time()),
-        )
+        if not db.execute("SELECT 1 FROM jobs WHERE page_id=?", (m["id"],)).fetchone():
+            self._new_run(db, m["id"], 0)
         self._index(db, m["id"])
         return m["id"]
 
@@ -233,9 +306,19 @@ class SQLiteRepository:
                 except (ValueError, KeyError, OSError):
                     incomplete.append(directory.name)
         with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute(
                 "UPDATE jobs SET status=CASE WHEN attempts<3 THEN 'queued' ELSE 'failed' END, "
-                "error='Interrupted before completion' WHERE status='running'"
+                "error='Interrupted before completion',claim_token=NULL,"
+                "finished=CASE WHEN attempts<3 THEN NULL ELSE ? END WHERE status='running'",
+                (time.time(),),
+            )
+            db.execute(
+                """UPDATE inference_runs SET
+                   status=(SELECT status FROM jobs WHERE jobs.run_id=inference_runs.id),
+                   error=(SELECT error FROM jobs WHERE jobs.run_id=inference_runs.id),
+                   finished=(SELECT finished FROM jobs WHERE jobs.run_id=inference_runs.id)
+                   WHERE id IN (SELECT run_id FROM jobs) AND status='running'"""
             )
         event("recovery", recovered=recovered, incomplete=incomplete)
         return {"recovered": recovered, "incomplete": incomplete}
@@ -243,7 +326,8 @@ class SQLiteRepository:
     def get(self, page_id):
         with self.connection() as db:
             row = db.execute(
-                """SELECT p.*,j.status AS inference_status,j.error AS inference_error
+                """SELECT p.*,j.status AS inference_status,j.error AS inference_error,
+                j.run_id AS inference_job_id
                 FROM pages p JOIN jobs j ON j.page_id=p.id WHERE p.id=?""",
                 (page_id,),
             ).fetchone()
@@ -293,6 +377,7 @@ class SQLiteRepository:
         self.get(page_id)
         meta = Metadata(title=title, tags=tags).checked()
         with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute(
                 "UPDATE pages SET title=?,tags=?,description=?,course=?,reviewed=1 WHERE id=?",
                 (meta.title, json.dumps(meta.tags), description, course, page_id),
@@ -308,6 +393,7 @@ class SQLiteRepository:
         durable_write(self.root / relative, encode(corrected))
         sync_dir((self.root / relative).parent)
         with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute(
                 "UPDATE pages SET corrected=?,corners=?,generation=generation+1,"
                 "proposed_title='',proposed_tags='[]',inference_metrics='{}' WHERE id=?",
@@ -316,19 +402,11 @@ class SQLiteRepository:
             generation = db.execute(
                 "SELECT generation FROM pages WHERE id=?", (page_id,)
             ).fetchone()[0]
-            db.execute(
-                "UPDATE jobs SET generation=?,status=?,queued=?,attempts=0,error=NULL WHERE page_id=?",
-                (
-                    generation,
-                    "queued" if self.inference_enabled else "disabled",
-                    time.time(),
-                    page_id,
-                ),
-            )
+            self._new_run(db, page_id, generation)
             self._index(db, page_id)
         return self.get(page_id)
 
-    def claim(self):
+    def claim(self, model=None):
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
@@ -337,35 +415,101 @@ class SQLiteRepository:
             if row is None:
                 return None
             now = time.time()
+            run = db.execute(
+                "SELECT requested_model_id FROM inference_runs WHERE id=?", (row["run_id"],)
+            ).fetchone()
+            if model and run["requested_model_id"] not in {None, model["id"]}:
+                error = "Configured model changed before execution; submit a new request"
+                db.execute(
+                    "UPDATE jobs SET status='failed',finished=?,error=? WHERE page_id=?",
+                    (now, error, row["page_id"]),
+                )
+                db.execute(
+                    "UPDATE inference_runs SET status='failed',finished=?,error=? WHERE id=?",
+                    (now, error, row["run_id"]),
+                )
+                return None
+            claim_token = str(uuid.uuid4())
             db.execute(
-                "UPDATE jobs SET status='running',started=?,attempts=attempts+1 WHERE page_id=?",
-                (now, row["page_id"]),
+                "UPDATE jobs SET status='running',started=?,attempts=attempts+1,"
+                "finished=NULL,error=NULL,claim_token=? WHERE page_id=?",
+                (now, claim_token, row["page_id"]),
+            )
+            db.execute(
+                "UPDATE inference_runs SET status='running',started=?,attempts=attempts+1,"
+                "finished=NULL,error=NULL,model=? WHERE id=?",
+                (now, json.dumps(model) if model else None, row["run_id"]),
             )
             job = dict(row)
+            job["claim_token"] = claim_token
             job["queue_ms"] = (now - row["queued"]) * 1000
+            page = db.execute("SELECT * FROM pages WHERE id=?", (row["page_id"],)).fetchone()
+            job["corrected"] = page["corrected"]
+            job["course"] = page["course"]
+            job["page_metrics"] = json.loads(page["metrics"])
+            job["initial_run"] = (
+                row["generation"] == 0
+                and not db.execute(
+                    "SELECT 1 FROM inference_runs WHERE page_id=? AND id<>? LIMIT 1",
+                    (row["page_id"], row["run_id"]),
+                ).fetchone()
+            )
             return job
 
     def finish(self, job, metadata=None, metrics=None, error=None):
+        finish_start = time.monotonic()
+        if metadata is not None:
+            metadata.checked()
         with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM jobs WHERE page_id=?", (job["page_id"],)).fetchone()
-            if row["generation"] != job["generation"] or row["status"] != "running":
+            if (
+                row["generation"] != job["generation"]
+                or row["run_id"] != job["run_id"]
+                or row["claim_token"] != job["claim_token"]
+                or row["status"] != "running"
+            ):
                 return False
+            finished = time.time()
+            status = "failed" if error else "completed"
             db.execute(
                 "UPDATE jobs SET status=?,finished=?,error=? WHERE page_id=?",
-                ("failed" if error else "completed", time.time(), error, job["page_id"]),
+                (status, finished, error, job["page_id"]),
             )
             if metadata is not None:
-                metadata.checked()
                 db.execute(
-                    "UPDATE pages SET proposed_title=?,proposed_tags=?,inference_metrics=? WHERE id=?",
+                    "UPDATE pages SET proposed_title=?,proposed_tags=? WHERE id=?",
                     (
                         metadata.title,
                         json.dumps(metadata.tags),
-                        json.dumps(metrics or {}),
                         job["page_id"],
                     ),
                 )
                 self._index(db, job["page_id"])
+            if metrics is None:
+                metrics = {}
+            finish_ms = (time.monotonic() - finish_start) * 1000
+            for name in ("inference_to_index_ms", "capture_to_searchable_ms"):
+                if name in metrics:
+                    metrics[name] += finish_ms
+            if metadata is not None:
+                db.execute(
+                    "UPDATE pages SET inference_metrics=? WHERE id=?",
+                    (json.dumps(metrics), job["page_id"]),
+                )
+            db.execute(
+                "UPDATE inference_runs SET status=?,finished=?,error=?,metadata=?,metrics=?,"
+                "model=COALESCE(?,model) WHERE id=?",
+                (
+                    status,
+                    finished,
+                    error,
+                    json.dumps(metadata.model_dump()) if metadata is not None else None,
+                    json.dumps(metrics),
+                    json.dumps(metrics["model"]) if metrics.get("model") else None,
+                    job["run_id"],
+                ),
+            )
         return True
 
     def retry(self, page_id):
@@ -373,11 +517,70 @@ class SQLiteRepository:
         if not self.inference_enabled:
             raise ValueError("Inference is disabled in configuration")
         with self.connection() as db:
-            row = db.execute("SELECT status FROM jobs WHERE page_id=?", (page_id,)).fetchone()
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM jobs WHERE page_id=?", (page_id,)).fetchone()
             if row["status"] == "running":
                 raise ValueError("Inference is already running")
-            db.execute(
-                "UPDATE jobs SET status='queued',queued=?,error=NULL,attempts=0 WHERE page_id=?",
-                (time.time(), page_id),
-            )
+            if row["status"] != "queued":
+                self._new_run(db, page_id, row["generation"])
         return self.get(page_id)
+
+    def get_job(self, run_id):
+        with self.connection() as db:
+            row = db.execute("SELECT * FROM inference_runs WHERE id=?", (run_id,)).fetchone()
+        if row is None:
+            raise KeyError(run_id)
+        result = dict(row)
+        for name in ("model", "metadata", "metrics"):
+            if result[name] is not None:
+                result[name] = json.loads(result[name])
+        return result
+
+    def requested_job(self, request_id, page_id, model_id):
+        with self.connection() as db:
+            row = db.execute(
+                "SELECT * FROM inference_requests WHERE id=?", (request_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        if row["page_id"] != page_id or row["model_id"] != model_id:
+            raise RequestConflict("request_id was already used for another page or model")
+        return self.get_job(row["run_id"])
+
+    def submit_inference(self, page_id, request_id, model_id):
+        if not self.inference_enabled:
+            raise ValueError("Inference is disabled in configuration")
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            previous = db.execute(
+                "SELECT * FROM inference_requests WHERE id=?", (request_id,)
+            ).fetchone()
+            if previous:
+                if previous["page_id"] != page_id or previous["model_id"] != model_id:
+                    raise RequestConflict("request_id was already used for another page or model")
+                run_id = previous["run_id"]
+            else:
+                row = db.execute("SELECT * FROM jobs WHERE page_id=?", (page_id,)).fetchone()
+                if row is None:
+                    raise KeyError(page_id)
+                if row["status"] in {"queued", "running"}:
+                    run_id = row["run_id"]
+                    existing = db.execute(
+                        "SELECT requested_model_id,model FROM inference_runs WHERE id=?", (run_id,)
+                    ).fetchone()
+                    actual = json.loads(existing["model"]) if existing["model"] else None
+                    selected = existing["requested_model_id"] or (actual["id"] if actual else None)
+                    if selected and selected != model_id:
+                        raise RequestConflict("The active job is bound to another model")
+                    db.execute(
+                        "UPDATE inference_runs SET requested_model_id=? WHERE id=?",
+                        (model_id, run_id),
+                    )
+                else:
+                    run_id = self._new_run(db, page_id, row["generation"], model_id)
+                db.execute(
+                    "INSERT INTO inference_requests VALUES(?,?,?,?)",
+                    (request_id, page_id, model_id, run_id),
+                )
+        event("inference_submitted", page_id=page_id, job_id=run_id, request_id=request_id)
+        return self.get_job(run_id)
