@@ -1,3 +1,11 @@
+# Repository verification on November 21 2026
+
+Synchronized the development checkout with GitHub's inference-service update (`0e472e8`). Locked dependencies, including the optional game extra, installed successfully. All **55 tests** passed; Ruff lint and formatting checks passed; source and wheel builds succeeded.
+
+The isolated synthetic API demo passed again. A headless Pygame smoke test rendered the ready screen, served a ball, reached game over, and restarted a round. SDL reported that the dummy display has no fast renderer, as expected for this check. The existing Starlette test-client deprecation warning remains non-blocking.
+
+Updated the Wrist Paddle guide with Pi checkout/update steps, the desktop-session requirement, camera ownership guidance, and full plus filtered debug logs. No runtime changes or dependency upgrades were needed. These checks do not establish physical Pi/Hailo compatibility or performance; that playtest remains pending.
+
 # Inference service validation on November 18 2026
 
 The development Mac ran Python 3.14.6. The complete suite passed **55 tests**. Ruff lint and format checks passed, and the source distribution and wheel built successfully. The test-client deprecation warning recorded below is still present.

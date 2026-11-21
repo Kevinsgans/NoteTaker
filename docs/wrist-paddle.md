@@ -12,6 +12,25 @@ Move the mouse horizontally, press **Space** to serve, and **Esc** to quit. Each
 
 **Status:** mouse mode and game logic tested locally. The Pi wrist adapter is implemented; physical camera tracking and Hailo-10H performance are not yet verified.
 
+## Update the code on the Pi
+
+Use a terminal inside the Pi desktop session, either on its monitor or through remote desktop. A plain SSH session does not open the game on your Mac.
+
+For an existing checkout (replace the path with its actual location):
+
+```bash
+cd /path/to/NoteTaker
+git status --short
+git switch main
+git pull --ff-only origin main
+uv sync --locked --extra game
+uv run --extra game wrist-paddle
+```
+
+If `git status` shows local edits, preserve them before updating; do not discard them to force a pull. If the checkout does not exist yet, run `git clone https://github.com/Kevinsgans/NoteTaker.git`, then enter that directory and run the two `uv` commands above. These instructions assume Git and uv are installed.
+
+First verify mouse mode opens and plays. Close it with Esc before testing the camera. NoteTaker's scanner and the pose demo must also be stopped before the game uses the camera.
+
 ## First experiment: can the camera follow your wrist?
 
 Use the Raspberry Pi 5, Camera Module 3, and AI HAT+ 2. With the full Hailo application stack installed, run the following **on the Pi, from the hailo-apps checkout**. These commands run the upstream pose demo, not the game:
@@ -46,8 +65,11 @@ Face the camera as the only player and press Space. Move your right wrist left o
 To record the tracking status and score during a playtest (from the same terminal):
 
 ```bash
-uv run --extra game wrist-paddle --input pose --pose-python "$POSE_PYTHON" 2>&1 | rg --line-buffered '\[wrist_paddle\]' > wrist-paddle-debug.log
+set -o pipefail
+uv run --extra game wrist-paddle --input pose --pose-python "$POSE_PYTHON" 2>&1 | tee wrist-paddle-full.log | rg --line-buffered '\[wrist_paddle\]' > wrist-paddle-debug.log
 ```
+
+The full log preserves Hailo initialization errors and tracebacks, which may not have the game prefix. If the pose process stops, inspect `wrist-paddle-full.log` as well as the focused debug log.
 
 Run the game logic and adapter tests with `uv run pytest -q tests/test_paddle.py`.
 
