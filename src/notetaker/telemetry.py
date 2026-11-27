@@ -32,8 +32,14 @@ def resources():
     thermal = Path("/sys/class/thermal/thermal_zone0/temp")
     if thermal.exists():
         temperature = float(thermal.read_text()) / 1000
+    try:
+        swap = psutil.swap_memory().used
+    except (OSError, psutil.Error):
+        swap = None
     return {
         "rss_bytes": process.memory_info().rss,
+        "available_memory_bytes": psutil.virtual_memory().available,
+        "swap_used_bytes": swap,
         "cpu_seconds": cpu.user + cpu.system,
         "temperature_c": temperature,
         "accelerator_memory_bytes": None,

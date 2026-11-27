@@ -109,8 +109,8 @@ def main():
                 config = replace(config, strategy=args.strategy)
             benchmark(config, args.manifest, args.output, args.queries, args.split)
         elif args.command == "smoke":
-            if config.provider != "hailo":
-                raise ValueError('Hardware smoke test requires provider="hailo"')
+            if config.provider not in {"hailo", "ollama"}:
+                raise ValueError('Model smoke test requires provider="hailo" or "ollama"')
             runner = InferenceRunner(config)
             try:
                 result = runner.run(Path(args.image).resolve(), config.course)

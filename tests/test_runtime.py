@@ -31,7 +31,12 @@ def test_replay_capture_and_background_inference(tmp_path, page_image):
     replay.mkdir()
     cv2.imwrite(str(replay / "page.png"), page_image)
     runtime = Runtime(
-        Config(data_dir=str(tmp_path / "data"), replay_dir=str(replay), provider="fake")
+        Config(
+            data_dir=str(tmp_path / "data"),
+            camera="replay",
+            replay_dir=str(replay),
+            provider="fake",
+        )
     )
     runtime.start()
     try:
@@ -67,7 +72,11 @@ def test_replay_capture_and_background_inference(tmp_path, page_image):
 
 
 def test_missing_camera_fails_visibly(tmp_path):
-    runtime = Runtime(Config(data_dir=str(tmp_path / "data"), replay_dir=str(tmp_path / "missing")))
+    runtime = Runtime(
+        Config(
+            data_dir=str(tmp_path / "data"), camera="replay", replay_dir=str(tmp_path / "missing")
+        )
+    )
     runtime.start()
     try:
         deadline = time.monotonic() + 10
@@ -105,6 +114,7 @@ def test_missing_model_does_not_block_capture(tmp_path, page_image):
     runtime = Runtime(
         Config(
             data_dir=str(tmp_path / "data"),
+            camera="replay",
             replay_dir=str(replay),
             provider="hailo",
             model_path=str(tmp_path / "missing.hef"),
@@ -130,7 +140,12 @@ def test_automatic_capture_latches(tmp_path, page_image):
     replay.mkdir()
     cv2.imwrite(str(replay / "page.png"), page_image)
     runtime = Runtime(
-        Config(data_dir=str(tmp_path / "data"), replay_dir=str(replay), auto_capture=True)
+        Config(
+            data_dir=str(tmp_path / "data"),
+            camera="replay",
+            replay_dir=str(replay),
+            auto_capture=True,
+        )
     )
     runtime.start()
     try:

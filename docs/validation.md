@@ -1,14 +1,14 @@
-# Repository verification on November 21 2026
+# Current scanner-only validation
 
-Synchronized the development checkout with GitHub's inference-service update (`0e472e8`). Locked dependencies, including the optional game extra, installed successfully. All **55 tests** passed; Ruff lint and formatting checks passed; source and wheel builds succeeded.
+Removed the unrelated game, pose bridge, game documentation, CLI entry point, optional dependency, and four game tests. The scanner, metadata inference API, recovery/storage, search, Pi/Hailo adapters, and evaluation tools remain.
 
-The isolated synthetic API demo passed again. A headless Pygame smoke test rendered the ready screen, served a ball, reached game over, and restarted a round. SDL reported that the dummy display has no fast renderer, as expected for this check. The existing Starlette test-client deprecation warning remains non-blocking.
+The current suite passes **51 tests** on the development Mac. Ruff lint and formatting checks pass, and the source distribution and wheel build successfully. The rebuilt wheel contains no game modules. The existing Starlette test-client deprecation warning remains non-blocking.
 
-Updated the Wrist Paddle guide with Pi checkout/update steps, the desktop-session requirement, camera ownership guidance, and full plus filtered debug logs. No runtime changes or dependency upgrades were needed. These checks do not establish physical Pi/Hailo compatibility or performance; that playtest remains pending.
+These are local software checks; physical Pi/Hailo performance and handwriting accuracy remain unverified. Earlier test counts below are historical and should not be treated as the current scanner-only test count.
 
 # Inference service validation on November 18 2026
 
-The development Mac ran Python 3.14.6. The complete suite passed **55 tests**. Ruff lint and format checks passed, and the source distribution and wheel built successfully. The test-client deprecation warning recorded below is still present.
+The development Mac ran Python 3.14.6. The historical combined suite passed **55 tests**, including four tests for an unrelated experiment that has since been removed. See the current scanner-only results above. Ruff lint and format checks passed, and the source distribution and wheel built successfully. The test-client deprecation warning recorded below is still present.
 
 New regression coverage includes migration from the earlier job schema, persistent request replay and conflicts, concurrent submissions, model selection after reconfiguration, stale crop/run/attempt completion, actual model identity, authenticated schemas, and first-capture timing that excludes subsequent runs.
 
@@ -67,3 +67,45 @@ Local raw artifacts: `data/demo-benchmark/report.json`, `data/demo-benchmark/raw
 - Sustained Pi temperatures, throttling, host memory, startup/restart, disk-full operation, and physical power-loss recovery.
 
 CI configuration covers Linux/Python 3.11 and 3.13; remote CI has not been run from this workspace.
+
+## Laptop implementation verification
+
+Implemented upload-only startup, JPEG/PNG/HEIC import with orientation normalization,
+source preservation, thumbnails, explicit webcam controls, bounded image work,
+and a dedicated local Ollama backend. Existing Pi/Hailo adapters remain available.
+
+- Python regression tests cover upload limits, real worker integration, HEIC,
+  idempotency/conflicts, recovery of supplemental files, stale inference after
+  recrop, mocked camera denial/disconnect, low-memory queuing, model failures,
+  dedicated-server ownership/timeout cleanup, and disk-full save failures.
+- Ruff lint/format checks and wheel/source builds pass.
+- Headless browser checks pass: capture, fake inference, metadata edits, search,
+  recrop, photo upload, camera stop, desktop/mobile widths, no JavaScript errors.
+  Screenshots are generated under `data/laptop-browser-final/`.
+- 50 sequential synthetic imports completed. A real installed Ollama model also
+  completed cold/warm synthetic-image inference. See the committed
+  [raw measurements and limitations](../evaluation/results/laptop-implementation/README.md).
+
+No real handwriting retrieval result, 30-minute webcam endurance result, or Pi
+performance claim is made. Those checks require the user's dataset/hardware.
+
+## Interface redesign
+
+The library now sits beside a compact add-page panel with separate photo/camera
+controls. Page review uses a keyboard-accessible modal with a constrained document
+preview and separate metadata pane. AI-off, queued, unreadable, and failed states
+have actionable text; generation is hidden when the configured provider is disabled.
+Unsaved edits are protected on dismissal and recrop. Unchanged library polling no
+longer rebuilds cards and steals focus. No external fonts or frontend framework
+were added.
+
+Design guidance: Anthropic's public
+[frontend-design skill](https://github.com/anthropics/skills/blob/main/skills/frontend-design/SKILL.md),
+reviewed through the skills.sh directory. Applied a cool paper/blue palette,
+restrained typography, progressive disclosure, and explicit empty/error states.
+No third-party skill code was executed or installed globally.
+
+Validation: 76 Python tests pass; JavaScript syntax and diff checks pass. Browser
+smoke covers upload, capture, metadata, search, recrop, desktop/mobile layout,
+Escape dismissal, unsaved-edit confirmation, and disabled-model messaging.
+Screenshots: `data/design-revamp-final/` (desktop, review, mobile, AI disabled).

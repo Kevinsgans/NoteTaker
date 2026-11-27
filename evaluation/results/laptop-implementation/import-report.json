@@ -1,0 +1,44 @@
+{
+  "provenance": {
+    "time": 1795742162.900884,
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "python": "3.14.6",
+    "host_ram_bytes": 25769803776,
+    "packages": {
+      "notetaker": "0.1.0",
+      "numpy": "2.5.3",
+      "opencv-python-headless": "4.14.0.94",
+      "picamera2": null,
+      "hailort": null
+    },
+    "config_sha256": "e9f7e42d2815489e0d1bfdfe8af5332783e6187804abfa2a4883db7773cf76a3",
+    "provider": "disabled",
+    "model_id": "qwen2.5vl:3b",
+    "model_revision": "local-q4",
+    "model_sha256": null,
+    "model_file_error": null,
+    "hardware": {}
+  },
+  "imports": 50,
+  "distinct_pages": 1,
+  "quality_claim": false,
+  "inference_tested": false,
+  "webcam_seconds": 0,
+  "webcam_ready_samples": 0,
+  "webcam_error_samples": 0,
+  "resources": {
+    "rss_bytes": 83771392,
+    "available_memory_bytes": 10669080576,
+    "swap_used_bytes": null,
+    "cpu_seconds": 0.277402032,
+    "temperature_c": null,
+    "accelerator_memory_bytes": null,
+    "application_rss_bytes": 223543296,
+    "model_rss_bytes": 0,
+    "sampled_peak_application_rss_bytes": 223543296,
+    "sampled_peak_model_rss_bytes": 0,
+    "application_cpu_seconds": 2.11693612,
+    "memory_note": "RSS sums can include shared pages; GPU allocations are not added"
+  },
+  "note": "Repeated imports measure resource behavior, not accuracy on distinct coursework"
+}

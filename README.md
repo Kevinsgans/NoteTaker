@@ -2,6 +2,17 @@
 
 NoteTaker captures handwritten notes, preserves the source images, and turns model suggestions into editable, searchable metadata. It combines an authenticated FastAPI service, a durable SQLite job queue, isolated camera and inference workers, and a measured evaluation workflow.
 
+## Project scope
+
+The resume project consists of:
+
+- Camera capture, page detection, perspective correction, and blur/exposure checks.
+- Original-image preservation, durable storage, background inference, and crash recovery.
+- Editable titles/tags, metadata search, and an authenticated browser/API interface.
+- Raspberry Pi camera and Hailo VLM adapters, plus reproducible evaluation tools.
+
+Hardware adapters are implemented, but Pi/Hailo operation and handwriting quality still require physical-device validation. Local tests use recorded images and synthetic or mocked inference; an additional laptop smoke test uses a real Ollama model on a synthetic page. The project does not include general object detection, pose tracking, or games. Raspberry Pi's detection demos are separate hardware experiments, not NoteTaker features.
+
 ## Inference service
 
 API clients can discover the configured model, submit metadata work with an idempotency UUID, poll persistent job history, and inspect model provenance and stage timings. Capture and manual correction keep working when inference fails. Completed metadata is validated before it enters the search index.
@@ -29,33 +40,45 @@ A local note scanner for Raspberry Pi 5, Camera Module 3, and AI HAT+ 2. Capture
 
 **Status:** implemented and tested with recorded/synthetic images on a development machine. Pi camera integration and Hailo inference require the hardware smoke test. No coursework accuracy or Pi latency result is claimed.
 
-## Run on a development machine
-
-Install [uv](https://docs.astral.sh/uv/), then from this directory:
+## Run on a laptop
 
 ```bash
 uv sync --locked
-uv run notetaker demo
-uv run notetaker setup
-uv run notetaker serve
+uv run notetaker --config deploy/laptop.toml setup
+uv run notetaker --config deploy/laptop.toml serve
 ```
 
-Open <http://127.0.0.1:8000>. Username: `notetaker`; password: the one entered during setup. The default configuration uses a recorded image and disables AI. Change `provider` to `"fake"` to exercise background jobs with explicitly synthetic metadata. Add PNG/JPEG files to `evaluation/replay/` and use **Next replay frame** to select them.
+Open <http://127.0.0.1:8000>. Username: `notetaker`; password: the one chosen during
+setup. Upload JPEG, PNG, or HEIC photos, or explicitly start the webcam. The laptop
+profile starts without AI so capture, correction, and search work immediately.
 
-The interface includes automatic/manual capture, course labels, original/corrected images, four-corner correction, editable metadata, course/date-filtered search, inference retry, and stage timings. Automatic capture must be enabled explicitly. “Save anyway” bypasses quality rejection so you can fix a crop manually. Capture settings applied in the UI last until restart; edit `config.toml` for persistent defaults.
+See [laptop setup and memory budgets](docs/laptop-setup.md) for enabling Ollama,
+model downloads, resource measurements, webcam permission, and migration to Pi.
+The local VLM proposes titles and tags, not complete handwriting transcription.
+
+For recorded-image development, run `uv run notetaker demo`, set `camera = "replay"`
+in your configuration, and use **Next replay frame**. Set `provider = "fake"` only
+for explicitly synthetic pipeline testing. The default configuration now uses
+upload-only mode; it does not require a camera or replay folder.
+
+The interface includes automatic/manual capture, course labels, original/corrected
+images, four-corner correction, editable metadata, filtered search, inference retry,
+and stage timings. Auto capture is opt-in. **Save full image anyway** bypasses
+quality rejection so an uploaded photo can be cropped manually.
 
 ```bash
 uv run pytest -q
-uv run ruff check src tests
-uv run ruff format --check src tests
+uv run ruff check src tests scripts
+uv run ruff format --check src tests scripts
 ```
 
 ## Architecture
 
-- `camera`: the sole camera owner runs Picamera2 or recorded-image capture in a process. A bounded shared buffer holds only the latest preview.
+- `capture`: shared bounded import/decode, quality checks, and durable saving.
+- `camera`: the sole camera owner runs webcam, Picamera2, or recorded-image capture in a process. A bounded shared buffer holds only the latest preview.
 - `vision`: CPU OpenCV page detection, quality scoring, stability/rearm logic, and perspective correction.
 - `storage`: image directories and SQLite WAL/FULL transactions. Complete staging manifests can be recovered after interruption. Inference jobs are persisted alongside pages.
-- `inference`: one persistent Hailo model worker, supervised with a hard per-job deadline; a fake provider supports offline tests.
+- `inference`: one persistent Hailo or local Ollama client worker, supervised with a hard per-job deadline; a fake provider supports offline tests.
 - `runtime` and `app`: worker coordination, authenticated FastAPI endpoints, and a responsive local interface.
 - `evaluation`: fixed-split replay measurements, retrieval ablations, human review scoring, and structured-log summaries.
 
@@ -81,7 +104,3 @@ uv run notetaker benchmark --manifest evaluation/demo.jsonl --queries evaluation
 The demo manifest is explicitly synthetic. Replace it with actual held-out notes before making quality claims. Reports use `null` for unavailable/unmeasured fields.
 
 Development test results, screenshots, synthetic observations, and remaining hardware checks are recorded in [validation.md](docs/validation.md).
-
-## Wrist Paddle
-
-The optional wrist-controlled paddle experiment is documented in [Wrist Paddle](docs/wrist-paddle.md). Run `uv run --extra game wrist-paddle` for mouse mode on a development machine.

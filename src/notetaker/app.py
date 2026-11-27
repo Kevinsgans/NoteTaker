@@ -1,4 +1,6 @@
 import hashlib
+import os
+import tempfile
 import threading
 import time
 import uuid
@@ -12,12 +14,14 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
 from .auth import verify
 from .inference import model_descriptor
 from .models import InferenceJob, ModelDescriptor
 from .runtime import Runtime
 from .storage import RequestConflict
+from .telemetry import resources
 
 
 class CaptureRequest(BaseModel):
@@ -55,6 +59,7 @@ def create_app(config, runtime=None):
     basic = HTTPBasic()
     auth_cache = {}
     auth_lock = threading.Lock()
+    import_lock = threading.Lock()
 
     def authenticated(request: Request, credentials: HTTPBasicCredentials = Depends(basic)):
         if not auth_path.exists():
@@ -109,6 +114,12 @@ def create_app(config, runtime=None):
         )
         return response
 
+    @app.exception_handler(BlockingIOError)
+    async def busy(request, exc):
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
     @app.exception_handler(KeyError)
     async def missing(request, exc):
         from fastapi.responses import JSONResponse
@@ -143,7 +154,7 @@ def create_app(config, runtime=None):
 
     @app.get("/api/status")
     def status():
-        return runtime.status
+        return {**runtime.status, "resources": runtime.status.get("resources") or resources()}
 
     @app.get("/api/openapi.json", include_in_schema=False)
     def schema():
@@ -177,6 +188,71 @@ def create_app(config, runtime=None):
         if not content:
             raise HTTPException(503, "Preview is not ready")
         return Response(content, media_type="image/jpeg")
+
+    @app.post("/api/camera/{action}")
+    def camera_control(action: Literal["start", "stop"]):
+        return runtime.command(action)
+
+    @app.post("/api/import", status_code=201)
+    async def import_image(request: Request):
+        if not import_lock.acquire(blocking=False):
+            raise HTTPException(409, "Another upload is in progress")
+        path = None
+        handed_off = False
+        try:
+            # Count actual received bytes, including multipart overhead, before parsing.
+            receive = request._receive
+            received = 0
+
+            async def limited_receive():
+                nonlocal received
+                message = await receive()
+                received += len(message.get("body", b""))
+                if received > config.upload_max_bytes + 65536:
+                    raise HTTPException(413, "Upload exceeds the byte limit")
+                return message
+
+            request._receive = limited_receive
+            async with request.form(max_files=1, max_fields=3, max_part_size=65536) as form:
+                upload = form.get("image")
+                if not hasattr(upload, "read"):
+                    raise HTTPException(422, "Provide one image file")
+                course = str(form.get("course", "Unsorted")).strip()
+                if not 1 <= len(course) <= 100:
+                    raise HTTPException(422, "Course must contain 1–100 characters")
+                event_id = str(uuid.UUID(str(form.get("event_id", ""))))
+                force_value = str(form.get("force", "false"))
+                if force_value not in {"true", "false"}:
+                    raise HTTPException(422, "force must be true or false")
+                folder = config.root / "uploads"
+                folder.mkdir(exist_ok=True)
+                descriptor, name = tempfile.mkstemp(dir=folder)
+                path = Path(name)
+                size = 0
+                with os.fdopen(descriptor, "wb") as target:
+                    while chunk := await upload.read(1024 * 1024):
+                        size += len(chunk)
+                        if size > config.upload_max_bytes:
+                            raise HTTPException(413, "Upload exceeds the byte limit")
+                        await run_in_threadpool(target.write, chunk)
+                # Worker owns the staged file after submission, including after a timeout.
+                try:
+                    result = await run_in_threadpool(
+                        runtime.command,
+                        "import",
+                        path=str(path),
+                        course=course,
+                        request_id=event_id,
+                        force=force_value == "true",
+                    )
+                except TimeoutError:
+                    handed_off = True
+                    raise
+                return runtime.repo.get(result["page_id"])
+        finally:
+            if path and not handed_off:
+                path.unlink(missing_ok=True)
+            import_lock.release()
 
     @app.post("/api/capture")
     def capture(body: CaptureRequest):
@@ -216,9 +292,19 @@ def create_app(config, runtime=None):
         return runtime.repo.get(str(page_id))
 
     @app.get("/api/pages/{page_id}/image/{kind}")
-    def image(page_id: uuid.UUID, kind: Literal["original", "corrected"]):
+    def image(page_id: uuid.UUID, kind: Literal["original", "corrected", "thumbnail", "source"]):
         page = runtime.repo.get(str(page_id))
-        return FileResponse(config.root / page[kind], media_type="image/png")
+        if kind == "thumbnail" and not page.get(kind):
+            kind = "corrected"
+        if not page.get(kind):
+            raise HTTPException(404, "Image not available for this page")
+        return FileResponse(
+            config.root / page[kind],
+            media_type={"thumbnail": "image/jpeg", "source": "application/octet-stream"}.get(
+                kind, "image/png"
+            ),
+            filename="source.bin" if kind == "source" else None,
+        )
 
     @app.put("/api/pages/{page_id}/metadata")
     def metadata(page_id: uuid.UUID, body: EditRequest):
@@ -226,7 +312,8 @@ def create_app(config, runtime=None):
 
     @app.put("/api/pages/{page_id}/corners")
     def corners(page_id: uuid.UUID, body: CornerRequest):
-        return runtime.repo.recrop(str(page_id), body.corners)
+        result = runtime.command("recrop", page_id=str(page_id), corners=body.corners)
+        return runtime.repo.get(result["page_id"])
 
     @app.post("/api/pages/{page_id}/retry")
     def retry(page_id: uuid.UUID):

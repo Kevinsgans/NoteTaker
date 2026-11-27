@@ -154,7 +154,12 @@ def benchmark(config, manifest, output, query_path=None, split="heldout"):
                 measured.append(evaluated)
                 raw.write(json.dumps(record) + "\n")
                 raw.flush()
-                event("benchmark_sample", **record)
+                event(
+                    "benchmark_sample",
+                    sample_id=row["id"],
+                    accepted=record["accepted"],
+                    replay_total_ms=record["replay_total_ms"],
+                )
     finally:
         if runner:
             runner.close()

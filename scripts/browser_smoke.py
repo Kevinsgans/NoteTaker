@@ -36,7 +36,7 @@ def main():
             port = sock.getsockname()[1]
         config = root / "config.toml"
         config.write_text(
-            f'data_dir={json.dumps(str(root / "data"))}\nreplay_dir={json.dumps(str(root / "replay"))}\nprovider="fake"\nport={port}\n'
+            f'data_dir={json.dumps(str(root / "data"))}\ncamera="replay"\nreplay_dir={json.dumps(str(root / "replay"))}\nprovider="fake"\nport={port}\n'
         )
         with open(output / "server.log", "w") as log:
             server = subprocess.Popen(
@@ -67,18 +67,23 @@ def main():
                     errors = []
                     page.on("pageerror", lambda error: errors.append(str(error)))
                     page.goto(address)
-                    expect(page.locator("#camera-status")).to_have_text("ready")
+                    page.locator("#camera-tab").click()
+                    expect(page.locator("#camera-status")).to_contain_text("ready")
                     page.locator("#course").fill("Linear algebra")
                     page.locator("#capture").click()
                     page.locator("#detail").wait_for(state="visible")
-                    expect(page.locator("#page-state")).to_contain_text("completed", timeout=15000)
+                    expect(page.locator("#ai-heading")).to_have_text(
+                        "Suggestions ready", timeout=15000
+                    )
                     page.locator("#edit-title").fill("Eigenvectors and linear maps")
                     page.locator("#edit-tags").fill("eigenvectors, linear algebra")
                     page.locator("#metadata button").click()
                     expect(page.locator("#page-state")).to_contain_text("Reviewed")
+                    page.locator("#close-detail").click()
                     page.locator("#query").fill("eigenvectors")
-                    page.locator("#search button").click()
+                    page.locator(".search-row button").click()
                     expect(page.locator(".card")).to_have_count(1)
+                    page.locator(".card").click()
                     page.locator("#crop").click()
                     canvas = page.locator("#crop-canvas")
                     canvas.wait_for(state="visible")
@@ -92,10 +97,49 @@ def main():
                         canvas.click(position={"x": rect["width"] * x, "y": rect["height"] * y})
                     page.locator("#save-crop").click()
                     expect(page.locator("#crop-canvas")).to_be_hidden()
+                    page.locator("#close-detail").click()
+                    page.locator("#query").fill("")
+                    page.locator(".search-row button").click()
+                    page.locator("#upload-tab").click()
+                    page.locator("#upload-file").set_input_files(str(root / "replay" / "demo.png"))
+                    page.locator("#upload-button").click()
+                    expect(page.locator("#upload-message")).to_contain_text("Saved.", timeout=15000)
+                    expect(page.locator(".card")).to_have_count(2)
+                    page.locator("#close-detail").click()
+                    page.locator("#camera-tab").click()
+                    page.locator("#camera-stop").click()
+                    expect(page.locator("#camera-status")).to_contain_text("stopped")
+                    page.locator("#upload-tab").click()
                     page.screenshot(path=str(output / "desktop.png"), full_page=True)
+                    page.locator(".card").first.click()
+                    expect(page.locator("#detail")).to_be_visible()
+                    page.locator("#page-image").evaluate("image => image.decode()")
+                    page.screenshot(path=str(output / "review.png"), full_page=True)
                     page.set_viewport_size({"width": 390, "height": 844})
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                     page.screenshot(path=str(output / "mobile.png"), full_page=True)
+                    page.keyboard.press("Escape")
+                    expect(page.locator("#detail")).to_be_hidden()
+                    page.screenshot(path=str(output / "mobile-library.png"), full_page=True)
+                    page.route(
+                        "**/api/models", lambda route: route.fulfill(json=[{"enabled": False}])
+                    )
+                    page.reload()
+                    page.locator(".card").first.click()
+                    expect(page.locator("#ai-heading")).to_have_text(
+                        "Automatic suggestions are off"
+                    )
+                    expect(page.locator("#retry")).to_be_hidden()
+                    expect(page.locator("#ai-setup")).to_be_visible()
+                    page.screenshot(path=str(output / "ai-disabled.png"), full_page=True)
+                    page.locator("#edit-title").fill("Unsaved draft")
+                    page.once("dialog", lambda dialog: dialog.dismiss())
+                    page.keyboard.press("Escape")
+                    expect(page.locator("#detail")).to_be_visible()
+                    expect(page.locator("#edit-title")).to_have_value("Unsaved draft")
+                    page.once("dialog", lambda dialog: dialog.accept())
+                    page.keyboard.press("Escape")
+                    expect(page.locator("#detail")).to_be_hidden()
                     assert not errors, errors
                     browser.close()
                     print(

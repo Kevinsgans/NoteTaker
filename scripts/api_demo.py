@@ -60,7 +60,7 @@ def main():
         config.write_text(
             f"data_dir={json.dumps(str(root / 'notes'))}\n"
             f"replay_dir={json.dumps(str(root / 'replay'))}\n"
-            'provider="fake"\nmodel_revision="demo-v1"\n'
+            'camera="replay"\nprovider="fake"\nmodel_revision="demo-v1"\n'
             f"port={port}\n",
             encoding="utf-8",
         )

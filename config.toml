@@ -1,6 +1,6 @@
 # Development defaults; no hardware or model required.
 data_dir = "data"
-camera = "replay"
+camera = "upload"
 replay_dir = "evaluation/replay"
 provider = "disabled"
 # Change these identifiers when deploying a different model or model revision.

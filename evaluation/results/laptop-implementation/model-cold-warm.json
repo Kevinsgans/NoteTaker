@@ -1,0 +1,142 @@
+{
+  "provenance": {
+    "time": 1795742365.180893,
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "python": "3.14.6",
+    "host_ram_bytes": 25769803776,
+    "packages": {
+      "notetaker": "0.1.0",
+      "numpy": "2.5.3",
+      "opencv-python-headless": "4.14.0.94",
+      "picamera2": null,
+      "hailort": null
+    },
+    "config_sha256": "a1d430e65334f0baad31f3c82443b5afc6261aeea9dac8bf7c02414332e321fa",
+    "provider": "ollama",
+    "model_id": "qwen3-vl:4b-instruct",
+    "model_revision": "installed-smoke",
+    "model_sha256": null,
+    "model_file_error": null,
+    "hardware": {}
+  },
+  "synthetic_image": true,
+  "distinct_pages": 1,
+  "results": [
+    {
+      "metadata": {
+        "title": "Linear Algebra: Eigenvalues and Eigenvectors",
+        "tags": [
+          "linear algebra",
+          "eigenvalues",
+          "eigenvectors",
+          "matrix transformation",
+          "diagonal matrices"
+        ]
+      },
+      "metrics": {
+        "host_input_preprocess_ms": 2.6475829945411533,
+        "runtime_inference_ms": 4226.792499976,
+        "host_output_postprocess_ms": 0.5242089973762631,
+        "ollama_load_ms": 1027.155166,
+        "ollama_prompt_eval_ms": 2438.973,
+        "ollama_generation_ms": 740.635,
+        "cold": true,
+        "provider": "ollama",
+        "model_digest": "84f7ed8042fa7cdbd902f7dcb7d0370e032095047cc3244179f263b77b5bc318",
+        "runtime_version": "0.40.17",
+        "input_dimensions": [
+          [
+            1024,
+            768
+          ]
+        ],
+        "context_tokens": 4096,
+        "strategy": "full",
+        "views": 1,
+        "npu_only_ms": null,
+        "accelerator_memory_bytes": null,
+        "model_load_ms": 15.09304199134931,
+        "worker_cold": true,
+        "worker_total_ms": 4252.695916977245,
+        "model": {
+          "id": "ollama/qwen3-vl:4b-instruct@installed-smoke",
+          "provider": "ollama",
+          "model_id": "qwen3-vl:4b-instruct",
+          "model_revision": "installed-smoke",
+          "config_fingerprint": "a1d430e65334f0baad31f3c82443b5afc6261aeea9dac8bf7c02414332e321fa",
+          "model_sha256": null,
+          "model_file_error": null,
+          "synthetic": false,
+          "enabled": true,
+          "strategy": "full",
+          "input_size": 1024
+        },
+        "rss_bytes": 51396608,
+        "available_memory_bytes": 5666668544,
+        "swap_used_bytes": 1794113536,
+        "cpu_seconds": 0.23626113199999998,
+        "temperature_c": null,
+        "sampled_peak_worker_rss_bytes": 94371840,
+        "sampled_peak_model_rss_bytes": 4450598912
+      }
+    },
+    {
+      "metadata": {
+        "title": "Linear Algebra: Eigenvalues and Eigenvectors",
+        "tags": [
+          "linear algebra",
+          "eigenvalues",
+          "eigenvectors",
+          "matrix transformation",
+          "diagonal matrices"
+        ]
+      },
+      "metrics": {
+        "host_input_preprocess_ms": 3.032250009709969,
+        "runtime_inference_ms": 836.6234580171295,
+        "host_output_postprocess_ms": 0.08204201003536582,
+        "ollama_load_ms": 1.094542,
+        "ollama_prompt_eval_ms": 16.524999,
+        "ollama_generation_ms": 802.289,
+        "cold": false,
+        "provider": "ollama",
+        "model_digest": "84f7ed8042fa7cdbd902f7dcb7d0370e032095047cc3244179f263b77b5bc318",
+        "runtime_version": "0.40.17",
+        "input_dimensions": [
+          [
+            1024,
+            768
+          ]
+        ],
+        "context_tokens": 4096,
+        "strategy": "full",
+        "views": 1,
+        "npu_only_ms": null,
+        "accelerator_memory_bytes": null,
+        "model_load_ms": 0.00012500095181167126,
+        "worker_cold": false,
+        "worker_total_ms": 848.6515000113286,
+        "model": {
+          "id": "ollama/qwen3-vl:4b-instruct@installed-smoke",
+          "provider": "ollama",
+          "model_id": "qwen3-vl:4b-instruct",
+          "model_revision": "installed-smoke",
+          "config_fingerprint": "a1d430e65334f0baad31f3c82443b5afc6261aeea9dac8bf7c02414332e321fa",
+          "model_sha256": null,
+          "model_file_error": null,
+          "synthetic": false,
+          "enabled": true,
+          "strategy": "full",
+          "input_size": 1024
+        },
+        "rss_bytes": 66551808,
+        "available_memory_bytes": 5114314752,
+        "swap_used_bytes": 1794113536,
+        "cpu_seconds": 0.252531924,
+        "temperature_c": null,
+        "sampled_peak_worker_rss_bytes": 66551808,
+        "sampled_peak_model_rss_bytes": 4441309184
+      }
+    }
+  ]
+}

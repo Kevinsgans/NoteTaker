@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import time
 import uuid
@@ -12,7 +13,7 @@ from pathlib import Path
 import cv2
 
 from .models import Metadata
-from .telemetry import event
+from .telemetry import event, sha256_file
 from .vision import fingerprint, warp
 
 
@@ -36,6 +37,16 @@ def encode(image):
     if not ok:
         raise OSError("image encoding failed")
     return encoded.tobytes()
+
+
+def thumbnail_bytes(image):
+    h, w = image.shape[:2]
+    scale = min(1, 320 / max(h, w))
+    small = cv2.resize(image, (max(1, round(w * scale)), max(1, round(h * scale))))
+    ok, data = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    if not ok:
+        raise OSError("Thumbnail encoding failed")
+    return data.tobytes()
 
 
 def fts_query(query):
@@ -85,6 +96,9 @@ class SQLiteRepository:
                     tokenize='unicode61'
                 );
             """)
+            for name in ("source", "source_sha256", "thumbnail"):
+                if name not in {r["name"] for r in db.execute("PRAGMA table_info(pages)")}:
+                    db.execute(f"ALTER TABLE pages ADD COLUMN {name} TEXT")
             self._migrate_jobs(db)
 
     def _migrate_jobs(self, db):
@@ -193,6 +207,10 @@ class SQLiteRepository:
                 json.dumps(m["metrics"]),
             ),
         )
+        db.execute(
+            "UPDATE pages SET source=?,source_sha256=?,thumbnail=? WHERE id=?",
+            (m.get("source"), m.get("source_sha256"), m.get("thumbnail"), m["id"]),
+        )
         exists = db.execute("SELECT id FROM pages WHERE event_id=?", (m["event_id"],)).fetchone()
         if exists["id"] != m["id"]:
             return exists["id"]
@@ -201,7 +219,17 @@ class SQLiteRepository:
         self._index(db, m["id"])
         return m["id"]
 
-    def save(self, original, corrected, course, metrics, corners=None, event_id=None, fault=None):
+    def save(
+        self,
+        original,
+        corrected,
+        course,
+        metrics,
+        corners=None,
+        event_id=None,
+        fault=None,
+        source=None,
+    ):
         start = time.monotonic()
         event_id = event_id or str(uuid.uuid4())
         with self.connection() as db:
@@ -242,6 +270,22 @@ class SQLiteRepository:
             manifest["checksums"][name] = hashlib.sha256(data).hexdigest()
             if fault:
                 fault(name)
+        if source is not None:
+            with open(source, "rb") as src, open(staging / "source.bin", "xb") as dest:
+                shutil.copyfileobj(src, dest, 1024 * 1024)
+                dest.flush()
+                os.fsync(dest.fileno())
+            manifest["source"] = str(relative / "source.bin")
+            manifest["source_sha256"] = sha256_file(staging / "source.bin")
+            manifest["checksums"]["source.bin"] = manifest["source_sha256"]
+            if fault:
+                fault("source.bin")
+        thumb = thumbnail_bytes(corrected)
+        durable_write(staging / "thumbnail.jpg", thumb)
+        manifest["thumbnail"] = str(relative / "thumbnail.jpg")
+        manifest["checksums"]["thumbnail.jpg"] = hashlib.sha256(thumb).hexdigest()
+        if fault:
+            fault("thumbnail.jpg")
         durable_write(staging / "manifest.json", json.dumps(manifest).encode())
         sync_dir(staging)
         if fault:
@@ -291,11 +335,14 @@ class SQLiteRepository:
                             Path("pages") / directory.name / name
                         ):
                             raise ValueError("invalid manifest path")
-                        if (
-                            hashlib.sha256((directory / name).read_bytes()).hexdigest()
-                            != manifest["checksums"][name]
-                        ):
+                        if sha256_file(directory / name) != manifest["checksums"][name]:
                             raise ValueError("checksum mismatch")
+                    for key, name in (("source", "source.bin"), ("thumbnail", "thumbnail.jpg")):
+                        if manifest.get(key):
+                            if manifest[key] != str(Path("pages") / directory.name / name):
+                                raise ValueError("invalid supplemental path")
+                            if sha256_file(directory / name) != manifest["checksums"][name]:
+                                raise ValueError("supplemental checksum mismatch")
                     if parent == "staging":
                         os.rename(directory, self.root / "pages" / directory.name)
                         sync_dir(self.root / "pages")
@@ -391,13 +438,15 @@ class SQLiteRepository:
         corrected = warp(image, corners)
         relative = Path("pages") / page_id / f"crop-{uuid.uuid4()}.png"
         durable_write(self.root / relative, encode(corrected))
+        thumb = relative.with_suffix(".jpg")
+        durable_write(self.root / thumb, thumbnail_bytes(corrected))
         sync_dir((self.root / relative).parent)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(
-                "UPDATE pages SET corrected=?,corners=?,generation=generation+1,"
+                "UPDATE pages SET corrected=?,corners=?,thumbnail=?,generation=generation+1,"
                 "proposed_title='',proposed_tags='[]',inference_metrics='{}' WHERE id=?",
-                (str(relative), json.dumps(corners), page_id),
+                (str(relative), json.dumps(corners), str(thumb), page_id),
             )
             generation = db.execute(
                 "SELECT generation FROM pages WHERE id=?", (page_id,)

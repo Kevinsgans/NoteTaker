@@ -7,7 +7,7 @@ import cv2
 
 from .storage import SQLiteRepository
 from .telemetry import resources
-from .vision import OpenCVProcessor, StabilityGate, warp
+from .vision import StabilityGate, warp
 
 
 class ReplayCamera:
@@ -18,21 +18,50 @@ class ReplayCamera:
         if not self.files:
             raise ValueError("No replay images; run notetaker demo first or configure replay_dir")
         self.index = 0
+        self.cached = None
 
     def preview(self):
+        if self.cached is None:
+            image = self.capture()
+            ratio = min(1, 640 / image.shape[1])
+            self.cached = cv2.resize(image, None, fx=ratio, fy=ratio)
+        return self.cached
+
+    def capture(self):
         image = cv2.imread(str(self.files[self.index]))
         if image is None:
             raise ValueError("Cannot read replay image")
         return image
 
-    def capture(self):
-        return self.preview()
-
     def next(self):
         self.index = (self.index + 1) % len(self.files)
+        self.cached = None
 
     def close(self):
         pass
+
+
+class WebcamCamera:
+    def __init__(self, index=0):
+        self.camera = cv2.VideoCapture(index)
+        if not self.camera.isOpened():
+            self.camera.release()
+            raise ValueError("Webcam unavailable; check camera permission and device index")
+        self.camera.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
+        self.camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
+        self.camera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+    def preview(self):
+        ok, image = self.camera.read()
+        if not ok or image is None:
+            raise ValueError("Webcam disconnected or frame unavailable")
+        return image
+
+    def capture(self):
+        return self.preview()
+
+    def close(self):
+        self.camera.release()
 
 
 class PiCamera:
@@ -79,133 +108,159 @@ def latest(queue, item):
 
 
 def camera_worker(config, commands, responses, statuses, preview_buffer, preview_length, stop):
+    from .capture import CaptureService
+    from .storage import RequestConflict
+
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    source = None
+    cv2.setNumThreads(2)
     repo = SQLiteRepository(config.root, config.provider != "disabled")
-    processor = OpenCVProcessor(config)
+    capture_service = CaptureService(config, repo)
+    processor = capture_service.processor
     gate = StabilityGate(config.stable_seconds)
+    source = None
+    enabled = config.camera in {"replay", "picamera2"}
     course, automatic = config.course, config.auto_capture
-    last_page = None
+    status = {"camera": "stopped", "course": course, "auto_capture": automatic}
     errors = 0
-    status = {"camera": "starting", "course": course, "auto_capture": automatic}
     try:
         while not stop.is_set():
             request = None
             try:
-                if source is None:
-                    source = (
-                        PiCamera()
-                        if config.camera == "picamera2"
-                        else ReplayCamera(config.replay_dir)
-                    )
-                image = source.preview()
-                ratio = min(1, config.preview_width / image.shape[1])
-                preview = cv2.resize(image, None, fx=ratio, fy=ratio)
-                corners = processor.detect(preview)
-                quality = processor.quality(warp(preview, corners)) if corners is not None else None
-                ready = gate.update(corners, quality is not None and quality["acceptable"], preview)
-                ok, jpg = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 75])
-                if ok and len(jpg) <= len(preview_buffer):
-                    with preview_length.get_lock():
-                        preview_buffer[: len(jpg)] = jpg.tobytes()
-                        preview_length.value = len(jpg)
                 try:
                     request = commands.get_nowait()
                 except Empty:
                     pass
-                if request and request["action"] == "settings":
-                    course = request.get("course", course)
-                    automatic = request.get("auto_capture", automatic)
-                    responses.put({"request_id": request["request_id"], "ok": True}, timeout=1)
-                if request and request["action"] == "next":
-                    if isinstance(source, ReplayCamera):
+                if request:
+                    action = request["action"]
+                    result = {"ok": True}
+                    if action == "start":
+                        if source:
+                            source.close()
+                        source = None
+                        enabled = True
+                        errors = 0
+                    elif action == "stop":
+                        enabled = False
+                        if source:
+                            source.close()
+                        source = None
+                        status.update(camera="stopped", corners=None, quality=None, latched=False)
+                        with preview_length.get_lock():
+                            preview_length.value = 0
+                    elif action == "settings":
+                        course = request.get("course", course)
+                        automatic = request.get("auto_capture", automatic)
+                    elif action == "next" and isinstance(source, ReplayCamera):
                         source.next()
-                        ready = False
                         gate = StabilityGate(config.stable_seconds)
-                    responses.put({"request_id": request["request_id"], "ok": True}, timeout=1)
-                capture = request is not None and request["action"] == "capture"
-                if capture or (automatic and ready):
-                    start = time.monotonic()
-                    capture_started_at = time.time()
-                    try:
+                    elif action == "import":
+                        try:
+                            page = capture_service.import_file(
+                                request["path"],
+                                request["course"],
+                                request["request_id"],
+                                request["force"],
+                            )
+                            result = {"page_id": page["id"]}
+                            status["last_page"] = page["id"]
+                        finally:
+                            Path(request["path"]).unlink(missing_ok=True)
+                    elif action == "recrop":
+                        page = repo.recrop(request["page_id"], request["corners"])
+                        result = {"page_id": page["id"]}
+                    elif action == "capture":
+                        if source is None and not enabled:
+                            raise ValueError("Start the camera before capturing")
+                    if action != "capture":
+                        responses.put({"request_id": request["request_id"], **result}, timeout=1)
+                        request = None
+                if enabled and source is None:
+                    if config.camera == "picamera2":
+                        source = PiCamera()
+                    elif config.camera == "replay":
+                        source = ReplayCamera(config.replay_dir)
+                    else:
+                        source = WebcamCamera(config.webcam_index)
+                    status.pop("error", None)
+                    gate = StabilityGate(config.stable_seconds)
+                if source:
+                    image = source.preview()
+                    ratio = min(1, config.preview_width / image.shape[1])
+                    preview = cv2.resize(image, None, fx=ratio, fy=ratio)
+                    status["resolution"] = [image.shape[1], image.shape[0]]
+                    del image
+                    corners = processor.detect(preview)
+                    quality = (
+                        processor.quality(warp(preview, corners)) if corners is not None else None
+                    )
+                    ready = gate.update(
+                        corners, quality is not None and quality["acceptable"], preview
+                    )
+                    ok, jpg = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                    if ok and len(jpg) <= len(preview_buffer):
+                        with preview_length.get_lock():
+                            preview_buffer[: len(jpg)] = jpg.tobytes()
+                            preview_length.value = len(jpg)
+                    capture = request is not None and request["action"] == "capture"
+                    if capture or (automatic and ready):
+                        start = time.monotonic()
+                        captured_at = time.time()
                         still = source.capture()
-                        capture_ms = (time.monotonic() - start) * 1000
-                        result = processor.process(
-                            still, force=capture and request.get("force", False)
-                        )
-                        page = repo.save(
-                            still,
-                            result["corrected"],
-                            course,
-                            {
-                                "capture_ms": capture_ms,
-                                "capture_started_at": capture_started_at,
-                                "preprocess_ms": result["preprocess_ms"],
-                                "quality": result["quality"],
-                                **resources(),
-                            },
-                            corners=result["corners"],
-                            event_id=request["request_id"] if capture else None,
-                        )
+                        try:
+                            page = capture_service.save(
+                                still,
+                                course,
+                                request["request_id"] if capture else None,
+                                capture and request.get("force", False),
+                                metrics={
+                                    "capture_ms": (time.monotonic() - start) * 1000,
+                                    "capture_started_at": captured_at,
+                                    **resources(),
+                                },
+                            )
+                        finally:
+                            del still
+                            gate.captured(preview)
+                        status["last_page"] = page["id"]
                         status.pop("capture_error", None)
-                        status["storage"] = "ready"
-                        last_page = page["id"]
-                        gate.captured(preview)
                         if capture:
                             responses.put(
                                 {"request_id": request["request_id"], "page_id": page["id"]},
                                 timeout=1,
                             )
-                    except Exception as exc:
-                        status["capture_error"] = type(exc).__name__ + ": " + str(exc)[:200]
-                        if isinstance(exc, OSError):
-                            status["storage"] = "error: " + str(exc)[:100]
-                        gate.captured(preview)
-                        if capture:
-                            responses.put(
-                                {
-                                    "request_id": request["request_id"],
-                                    "error": status["capture_error"],
-                                },
-                                timeout=1,
-                            )
-                status.pop("error", None)
-                status.update(
-                    {
-                        "camera": "ready",
-                        "course": course,
-                        "auto_capture": automatic,
-                        "corners": corners.tolist() if corners is not None else None,
-                        "preview_size": [preview.shape[1], preview.shape[0]],
-                        "quality": quality,
-                        "latched": gate.latched,
-                        "last_page": last_page,
-                        "updated": time.time(),
-                    }
-                )
-                latest(statuses, status.copy())
-                errors = 0
-                stop.wait(0.08)
-            except Exception as exc:
-                errors += 1
-                status.update(
-                    {
-                        "camera": "error",
-                        "error": type(exc).__name__ + ": " + str(exc)[:200],
-                        "updated": time.time(),
-                    }
-                )
-                latest(statuses, status.copy())
-                if request:
-                    latest(
-                        responses, {"request_id": request["request_id"], "error": status["error"]}
+                            request = None
+                    status.update(
+                        camera="ready",
+                        corners=corners.tolist() if corners is not None else None,
+                        quality=quality,
+                        latched=gate.latched,
+                        preview_size=[preview.shape[1], preview.shape[0]],
                     )
-                if source:
-                    source.close()
+                    errors = 0
+            except Exception as exc:
+                message = type(exc).__name__ + ": " + str(exc)[:200]
+                if request:
+                    responses.put(
+                        {
+                            "request_id": request["request_id"],
+                            "error": message,
+                            "conflict": isinstance(exc, RequestConflict),
+                        },
+                        timeout=1,
+                    )
+                    status["capture_error"] = message
+                else:
+                    errors += 1
+                    status.update(camera="error", error=message)
+                    if source:
+                        source.close()
                     source = None
-                if errors >= 3:
-                    return
-                stop.wait(errors)
+                    if errors >= 3:
+                        enabled = False
+                        status["camera"] = "stopped after three failures; start camera to retry"
+            status.update(course=course, auto_capture=automatic, updated=time.time())
+            latest(statuses, status.copy())
+            stop.wait(1 / config.preview_fps)
     finally:
         if source:
             source.close()

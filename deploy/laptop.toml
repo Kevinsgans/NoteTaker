@@ -1,0 +1,21 @@
+# Uploads and manual metadata work before installing a model.
+data_dir = "data/laptop"
+camera = "upload"
+webcam_index = 0
+preview_width = 640
+preview_fps = 5.0
+provider = "ollama"
+# After explicit model setup, change provider to "ollama".
+model_id = "qwen3-vl:4b-instruct"
+model_revision = "local-q4"
+ollama_port = 11435
+ollama_image_size = 1024
+strategy = "full"
+inference_timeout = 60.0
+inference_min_available_bytes = 3221225472
+upload_max_bytes = 26214400
+image_max_pixels = 24000000
+course = "Unsorted"
+auto_capture = false
+host = "127.0.0.1"
+port = 8000

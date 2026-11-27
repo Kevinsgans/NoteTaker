@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from .models import Metadata
+from .ollama import OllamaProvider, OllamaServer
 from .telemetry import resources, sha256_file
 
 
@@ -31,7 +32,9 @@ def model_descriptor(config):
         "synthetic": config.provider == "fake",
         "enabled": config.provider != "disabled",
         "strategy": config.strategy,
-        "input_size": config.model_size,
+        "input_size": config.ollama_image_size
+        if config.provider == "ollama"
+        else config.model_size,
     }
 
 
@@ -46,17 +49,14 @@ def letterbox(image, size):
 
 
 def inputs(image, strategy, size):
-    frames = [letterbox(image, size)]
+    yield letterbox(image, size)
     if strategy == "tiles":
         h, w = image.shape[:2]
         for y in (0, int(h * 0.4)):
             for x in (0, int(w * 0.4)):
-                frames.append(
-                    letterbox(
-                        image[y : min(h, y + int(h * 0.6)), x : min(w, x + int(w * 0.6))], size
-                    )
+                yield letterbox(
+                    image[y : min(h, y + int(h * 0.6)), x : min(w, x + int(w * 0.6))], size
                 )
-    return frames
 
 
 class FakeProvider:
@@ -93,10 +93,18 @@ class HailoProvider:
         frames = inputs(image, self.config.strategy, self.config.model_size)
         preprocessing_ms = (time.monotonic() - start) * 1000
         results = []
+        views = 0
         runtime_ms = 0.0
         postprocess_ms = 0.0
         # Separate requests avoid assuming multi-image support in a compiled model.
-        for frame in frames:
+        while True:
+            prepare_start = time.monotonic()
+            try:
+                frame = next(frames)
+            except StopIteration:
+                break
+            preprocessing_ms += (time.monotonic() - prepare_start) * 1000
+            views += 1
             prompt = [
                 {
                     "role": "system",
@@ -144,7 +152,7 @@ class HailoProvider:
         return Metadata(title=title, tags=tags), {
             "provider": "hailo",
             "strategy": self.config.strategy,
-            "views": len(frames),
+            "views": views,
             "host_input_preprocess_ms": preprocessing_ms,
             "runtime_inference_ms": runtime_ms,
             "host_output_postprocess_ms": postprocess_ms,
@@ -159,6 +167,7 @@ class HailoProvider:
 
 
 def inference_worker(config, requests, responses):
+    cv2.setNumThreads(2)
     provider = None
     descriptor = None
     try:
@@ -171,16 +180,17 @@ def inference_worker(config, requests, responses):
             try:
                 load_start = time.monotonic()
                 if provider is None:
-                    provider = (
-                        HailoProvider(config) if config.provider == "hailo" else FakeProvider()
-                    )
+                    provider = {"hailo": HailoProvider, "ollama": OllamaProvider}.get(
+                        config.provider, lambda _: FakeProvider()
+                    )(config)
                     descriptor = model_descriptor(config)
                 load_ms = (time.monotonic() - load_start) * 1000
                 metadata, metrics = provider.generate(Path(request["path"]), request["course"])
                 metrics.update(
                     {
                         "model_load_ms": load_ms,
-                        "cold": cold,
+                        "cold": metrics.get("cold", cold),
+                        "worker_cold": cold,
                         "worker_total_ms": (time.monotonic() - start) * 1000,
                         "model": descriptor,
                         **resources(),
@@ -188,7 +198,9 @@ def inference_worker(config, requests, responses):
                 )
                 responses.put({"metadata": metadata.model_dump(), "metrics": metrics})
             except Exception as exc:
-                responses.put({"error": type(exc).__name__ + ": " + str(exc)[:300]})
+                responses.put(
+                    {"error": type(exc).__name__ + ": inference failed; check model setup"}
+                )
     finally:
         if provider:
             provider.close()
@@ -202,10 +214,21 @@ class InferenceRunner:
         self.ctx = mp.get_context("spawn")
         self.process = None
         self.requests = self.responses = None
+        self.server = OllamaServer(config) if config.provider == "ollama" else None
 
     def run(self, path, course, cancelled=None):
+        deadline = time.monotonic() + self.config.inference_timeout
         if self.process is None or not self.process.is_alive():
             self.close()
+            if self.server:
+                try:
+                    self.server.start(deadline, cancelled)
+                except Exception as exc:
+                    self.server.close()
+                    return {
+                        "error": type(exc).__name__
+                        + ": local model server unavailable; check Ollama setup"
+                    }
             self.requests, self.responses = self.ctx.Queue(1), self.ctx.Queue(1)
             self.process = self.ctx.Process(
                 target=inference_worker,
@@ -214,8 +237,8 @@ class InferenceRunner:
             )
             self.process.start()
         self.requests.put({"path": str(path), "course": course}, timeout=1)
-        deadline = time.monotonic() + self.config.inference_timeout
         peak_rss = 0
+        peak_model_rss = 0
         while time.monotonic() < deadline:
             if cancelled is not None and cancelled.is_set():
                 self.close()
@@ -224,6 +247,8 @@ class InferenceRunner:
                 import psutil
 
                 peak_rss = max(peak_rss, psutil.Process(self.process.pid).memory_info().rss)
+                if self.server:
+                    peak_model_rss = max(peak_model_rss, self.server.rss())
             except psutil.Error:
                 pass
             try:
@@ -232,6 +257,10 @@ class InferenceRunner:
                     result["metrics"]["sampled_peak_worker_rss_bytes"] = max(
                         peak_rss, result["metrics"].get("rss_bytes", 0)
                     )
+                if "metrics" in result:
+                    result["metrics"]["sampled_peak_model_rss_bytes"] = peak_model_rss
+                if "error" in result:
+                    self.close()
                 return result
             except Empty:
                 if not self.process.is_alive():
@@ -241,6 +270,8 @@ class InferenceRunner:
         return {"error": "Inference timed out"}
 
     def close(self):
+        if self.server:
+            self.server.close()
         if self.process:
             if self.process.is_alive():
                 try:

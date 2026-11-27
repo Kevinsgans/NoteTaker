@@ -70,3 +70,28 @@ The protected OpenAPI document contains request and response schemas. Existing j
 - Queue history persists in SQLite across service restarts. Use one service instance and one Uvicorn worker per data directory.
 
 Inspect the structured `[notetaker]` log for run IDs, generation, attempts, and model details.
+
+## Laptop image import
+
+`POST /api/import` accepts multipart fields `image` (one JPEG/PNG/HEIC file),
+`course` (1–100 characters), `event_id` (UUID), and `force` (`true` or `false`).
+The authenticated response is HTTP 201 with the saved page, including separate
+`inference_status`. Saving does not wait for AI. Repeating the same UUID and source
+bytes returns the existing page; different bytes return 409. Quality/decode failures
+return 422, oversized uploads return 413, and a busy processor returns 409.
+A 504 means completion is uncertain: retry the same UUID, rather than making a new
+capture. Invalid/multiple file parts are rejected by the multipart parser.
+
+`POST /api/camera/start` and `/api/camera/stop` control the configured source.
+Start acknowledges the control request; poll `/api/status` for actual readiness,
+resolution, and camera permission/device errors. Upload-only and webcam profiles
+both start without opening a camera; explicit start selects `webcam_index`.
+
+`GET /api/pages/{id}/image/thumbnail` serves a JPEG thumbnail (older pages fall back
+to their corrected image). `/image/source` downloads the unchanged uploaded bytes
+as `source.bin`; it returns 404 for pages without an uploaded source file. The
+normalized original PNG and corrected PNG remain available through existing routes.
+
+`GET /api/status` includes sampled application/model memory, available system RAM,
+and swap telemetry when supported. GPU/unified memory is not double-counted as a
+separate allocation. See the laptop setup guide for measurement limitations.

@@ -43,7 +43,7 @@ def test_gate_stability_rearming_and_cumulative_drift(page_image):
 
 
 def test_model_inputs_preserve_entire_page_and_tiles(page_image):
-    frames = inputs(page_image, "tiles", 336)
+    frames = list(inputs(page_image, "tiles", 336))
     assert len(frames) == 5
     assert all(f.shape == (336, 336, 3) and f.dtype == np.uint8 for f in frames)
     assert (frames[0][0] == 255).all()
