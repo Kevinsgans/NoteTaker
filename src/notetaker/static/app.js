@@ -103,7 +103,9 @@ async function openPage(id) {
   $("page-image").hidden = false;
   $("crop-canvas").hidden = true;
   $("save-crop").hidden = true;
-  $("crop-help").textContent = "";
+  $("crop-help").textContent = current.generation === 0 && current.metrics?.quality?.estimated_corners
+    ? "Part of the page was outside the photo. Check the estimated crop against the original."
+    : "";
   $("page-image").src =
     `/api/pages/${id}/image/corrected?v=${current.generation}`;
   $("original").textContent = "Show original";

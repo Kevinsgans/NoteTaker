@@ -189,7 +189,9 @@ def camera_worker(config, commands, responses, statuses, preview_buffer, preview
                     preview = cv2.resize(image, None, fx=ratio, fy=ratio)
                     status["resolution"] = [image.shape[1], image.shape[0]]
                     del image
-                    corners = processor.detect(preview)
+                    # Require the whole page for automatic capture. Still images
+                    # can recover clipped corners without slowing down preview.
+                    corners = processor.detect(preview, allow_clipped=False)
                     quality = (
                         processor.quality(warp(preview, corners)) if corners is not None else None
                     )
@@ -212,6 +214,7 @@ def camera_worker(config, commands, responses, statuses, preview_buffer, preview
                                 course,
                                 request["request_id"] if capture else None,
                                 capture and request.get("force", False),
+                                allow_clipped=capture,
                                 metrics={
                                     "capture_ms": (time.monotonic() - start) * 1000,
                                     "capture_started_at": captured_at,

@@ -4,6 +4,8 @@ NoteTaker captures handwritten notes, preserves the source images, and turns mod
 
 ## Project scope
 
+For close-up photos with corners outside the frame, see [how estimated crops work](docs/clipped-pages.md).
+
 The resume project consists of:
 
 - Camera capture, page detection, perspective correction, and blur/exposure checks.

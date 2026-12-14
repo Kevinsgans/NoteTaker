@@ -20,10 +20,20 @@ class CaptureService:
         self.config, self.repo = config, repo
         self.processor = OpenCVProcessor(config)
 
-    def save(self, image, course, event_id=None, force=False, source=None, metrics=None):
+    def save(
+        self,
+        image,
+        course,
+        event_id=None,
+        force=False,
+        source=None,
+        metrics=None,
+        *,
+        allow_clipped=True,
+    ):
         if image.shape[0] * image.shape[1] > self.config.image_max_pixels:
             raise ValueError("Image exceeds the pixel limit")
-        result = self.processor.process(image, force=force)
+        result = self.processor.process(image, force=force, allow_clipped=allow_clipped)
         return self.repo.save(
             image,
             result["corrected"],

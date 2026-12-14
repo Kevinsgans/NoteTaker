@@ -18,15 +18,75 @@ def ordered(corners):
     return points
 
 
-def warp(image, corners):
-    p = ordered(corners)
+def outside_frame(image, points):
     h, w = image.shape[:2]
-    if np.any(p < 0) or np.any(p[:, 0] >= w) or np.any(p[:, 1] >= h):
+    return bool(np.any(points < 0) or np.any(points[:, 0] >= w) or np.any(points[:, 1] >= h))
+
+
+def warp(image, corners, *, allow_clipped=False):
+    p = ordered(corners)
+    if not allow_clipped and outside_frame(image, p):
         raise ValueError("corners lie outside the image")
     width = int(max(np.linalg.norm(p[1] - p[0]), np.linalg.norm(p[2] - p[3])))
     height = int(max(np.linalg.norm(p[3] - p[0]), np.linalg.norm(p[2] - p[1])))
     target = np.float32([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]])
-    return cv2.warpPerspective(image, cv2.getPerspectiveTransform(p, target), (width, height))
+    return cv2.warpPerspective(
+        image, cv2.getPerspectiveTransform(p, target), (width, height), borderValue=(255, 255, 255)
+    )
+
+
+def clipped_page(gray):
+    """Fit four independently visible borders when the frame cuts off a corner."""
+    h, w = gray.shape
+    if min(h, w) < 100:
+        return None
+    lines = cv2.createLineSegmentDetector().detect(gray)[0]
+    if lines is None:
+        return None
+    # Work in (along-edge, across-edge) coordinates for both orientations.
+    sides = {}
+    segments = lines[:, 0]
+    long = np.abs(segments[:, :2] - segments[:, 2:]) >= np.array([w, h]) * 0.15
+    for x, y, u, v in segments[long.any(axis=1)]:
+        vertical = abs(v - y) > abs(u - x)
+        a, b, c, d, length, depth = (y, x, v, u, h, w) if vertical else (x, y, u, v, w, h)
+        span = abs(c - a)
+        if span < length * 0.15 or abs(d - b) > span * 0.35:
+            continue
+        far = (b + d) > depth
+        key = (vertical, far)
+        if min(b + d, 2 * depth - b - d) > depth * 0.36 or (key in sides and sides[key][0] >= span):
+            continue
+        # Require consistently brighter paper on the inside, away from the edge.
+        along = np.linspace(a, c, 15).round().astype(int)
+        across = np.linspace(b, d, 15).round().astype(int)
+        delta = max(3, round(depth * 0.006)) * (-1 if far else 1)
+        valid = (across >= abs(delta)) & (across < depth - abs(delta))
+        along, across = along[valid], across[valid]
+        pixels = gray if vertical else gray.T
+        inside = pixels[along, across + delta].astype(int)
+        outside = pixels[along, across - delta]
+        if np.count_nonzero((inside > 100) & (inside - outside > 20)) < 9:
+            continue
+        slope = (d - b) / (c - a)
+        sides[key] = span, slope, b - slope * a
+    if len(sides) != 4:
+        return None
+    points = []
+    for right, bottom in ((False, False), (True, False), (True, True), (False, True)):
+        _, m, b = sides[True, right]
+        _, n, d = sides[False, bottom]
+        x = (m * d + b) / (1 - m * n)
+        points.append((x, n * x + d))
+    points = np.float32(points)
+    normalized = points / [w, h]
+    if normalized.min() < -0.12 or normalized.max() > 1.12:
+        return None
+    if not 0.65 < cv2.contourArea(points) / gray.size < 1.15:
+        return None
+    if np.all((normalized >= 0) & (normalized < 1)):
+        return None
+    return ordered(points)
 
 
 def fingerprint(image):
@@ -38,7 +98,7 @@ class OpenCVProcessor:
     def __init__(self, config: Config):
         self.config = config
 
-    def detect(self, image):
+    def detect(self, image, *, allow_clipped=True):
         h, w = image.shape[:2]
         scale = min(1, 1000 / max(h, w))
         small = cv2.resize(image, None, fx=scale, fy=scale)
@@ -57,7 +117,8 @@ class OpenCVProcessor:
             approx = cv2.approxPolyDP(contour, 0.025 * cv2.arcLength(contour, True), True)
             if len(approx) == 4 and cv2.isContourConvex(approx):
                 return ordered(approx.reshape(4, 2) / scale)
-        return None
+        fallback = clipped_page(gray) if allow_clipped else None
+        return fallback / scale if fallback is not None else None
 
     def quality(self, image):
         # Normalize scale so preview and full-resolution blur scores are comparable.
@@ -79,16 +140,19 @@ class OpenCVProcessor:
             "reasons": reasons,
         }
 
-    def process(self, image, corners=None, force=False):
+    def process(self, image, corners=None, force=False, *, allow_clipped=True):
         start = time.monotonic()
-        points = self.detect(image) if corners is None else ordered(corners)
+        points = (
+            self.detect(image, allow_clipped=allow_clipped) if corners is None else ordered(corners)
+        )
         if points is None:
             if not force:
                 raise ValueError("No page found; use manual capture or adjust the page")
             h, w = image.shape[:2]
             points = np.float32([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]])
-        corrected = warp(image, points)
+        corrected = warp(image, points, allow_clipped=corners is None)
         quality = self.quality(corrected)
+        quality["estimated_corners"] = outside_frame(image, points)
         if not quality["acceptable"] and not force:
             raise ValueError("Capture rejected: " + ", ".join(quality["reasons"]))
         return {
