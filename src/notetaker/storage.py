@@ -39,6 +39,19 @@ def encode(image):
     return encoded.tobytes()
 
 
+def rotate_pixels(image, degrees):
+    if degrees == 0:
+        return image
+    return cv2.rotate(
+        image,
+        {
+            90: cv2.ROTATE_90_CLOCKWISE,
+            180: cv2.ROTATE_180,
+            270: cv2.ROTATE_90_COUNTERCLOCKWISE,
+        }[degrees],
+    )
+
+
 def thumbnail_bytes(image):
     h, w = image.shape[:2]
     scale = min(1, 320 / max(h, w))
@@ -99,6 +112,8 @@ class SQLiteRepository:
             for name in ("source", "source_sha256", "thumbnail"):
                 if name not in {r["name"] for r in db.execute("PRAGMA table_info(pages)")}:
                     db.execute(f"ALTER TABLE pages ADD COLUMN {name} TEXT")
+            if "rotation" not in {r["name"] for r in db.execute("PRAGMA table_info(pages)")}:
+                db.execute("ALTER TABLE pages ADD COLUMN rotation INTEGER NOT NULL DEFAULT 0")
             self._migrate_jobs(db)
 
     def _migrate_jobs(self, db):
@@ -435,7 +450,23 @@ class SQLiteRepository:
     def recrop(self, page_id, corners):
         page = self.get(page_id)
         image = cv2.imread(str(self.root / page["original"]))
-        corrected = warp(image, corners)
+        corrected = rotate_pixels(warp(image, corners), page["rotation"])
+        return self._save_revision(page, corrected, corners, page["rotation"])
+
+    def rotate(self, page_id, degrees):
+        page = self.get(page_id)
+        if degrees not in (0, 90, 180, 270):
+            raise ValueError("Choose a quarter turn")
+        if page["rotation"] == degrees:
+            return page
+        image = cv2.imread(str(self.root / page["corrected"]))
+        if image is None:
+            raise ValueError("Cannot read the saved scan")
+        corrected = rotate_pixels(image, (degrees - page["rotation"]) % 360)
+        return self._save_revision(page, corrected, page["corners"], degrees)
+
+    def _save_revision(self, page, corrected, corners, degrees):
+        page_id = page["id"]
         relative = Path("pages") / page_id / f"crop-{uuid.uuid4()}.png"
         durable_write(self.root / relative, encode(corrected))
         thumb = relative.with_suffix(".jpg")
@@ -444,9 +475,9 @@ class SQLiteRepository:
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(
-                "UPDATE pages SET corrected=?,corners=?,thumbnail=?,generation=generation+1,"
+                "UPDATE pages SET corrected=?,corners=?,thumbnail=?,rotation=?,generation=generation+1,"
                 "proposed_title='',proposed_tags='[]',inference_metrics='{}' WHERE id=?",
-                (str(relative), json.dumps(corners), str(thumb), page_id),
+                (str(relative), json.dumps(corners), str(thumb), degrees, page_id),
             )
             generation = db.execute(
                 "SELECT generation FROM pages WHERE id=?", (page_id,)

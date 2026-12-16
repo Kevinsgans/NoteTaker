@@ -5,6 +5,7 @@ NoteTaker captures handwritten notes, preserves the source images, and turns mod
 ## Project scope
 
 For close-up photos with corners outside the frame, see [how estimated crops work](docs/clipped-pages.md).
+For sideways or upside-down scans, see [rotating a saved page](docs/page-rotation.md).
 
 The resume project consists of:
 

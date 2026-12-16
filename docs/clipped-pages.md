@@ -46,6 +46,7 @@ page at four rotations, rejection with only two edges, manual bounds, and
 the strict automatic path. A long bright border on a desk can still look like
 paper. Curved sheets, strong shadows, and large rotations can defeat the fit.
 
-Future improvements worth testing include manual quarter-turn rotation,
-a crop preview before saving, and lighting correction that preserves pencil
+Use [page rotation](page-rotation.md) to fix upside-down scans.
+Future improvements worth testing include a crop preview before saving
+and lighting correction that preserves pencil
 and colored ink. Compare each against annotated pages from separate lectures.

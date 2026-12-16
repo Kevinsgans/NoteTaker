@@ -143,6 +143,12 @@ def test_upload_api_with_real_worker(tmp_path):
         assert page["inference_status"] == "disabled"
         assert upload().json()["id"] == page["id"]
         assert upload(b"different").status_code == 409
+        rotation = f"/api/pages/{page['id']}/rotation"
+        assert client.put(rotation, json={"degrees": 45}).status_code == 422
+        rotated = client.put(rotation, json={"degrees": 180}).json()
+        assert rotated["rotation"] == 180 and rotated["generation"] == 1
+        assert rotated["inference_status"] == "disabled"
+        assert client.put(rotation, json={"degrees": 180}).json()["generation"] == 1
         assert (
             client.get(f"/api/pages/{page['id']}/image/thumbnail").headers["content-type"]
             == "image/jpeg"
@@ -447,3 +453,34 @@ def test_disk_full_does_not_acknowledge_save(tmp_path, page_image, monkeypatch):
     with pytest.raises(OSError):
         repo.save(page_image, page_image, "Math", {})
     assert [p["id"] for p in repo.search()] == [saved["id"]]
+
+
+def test_rotation_survives_recrop_and_restart(tmp_path, page_image):
+    import numpy as np
+
+    from notetaker.vision import warp
+
+    repo = SQLiteRepository(tmp_path)
+    page = repo.save(page_image, page_image, "Math", {})
+    job = repo.claim()
+    repo.edit(page["id"], "Eigenvectors", ["algebra"], "Reviewed", "Math")
+    rotated = repo.rotate(page["id"], 90)
+    assert not repo.finish(job, Metadata(title="Obsolete"), {})
+    assert rotated["inference_status"] == "queued"
+    assert rotated["thumbnail"] != page["thumbnail"]
+    assert rotated["effective_title"] == "Eigenvectors"
+    assert repo.search("algebra")[0]["id"] == page["id"]
+    np.testing.assert_array_equal(
+        cv2.imread(str(tmp_path / rotated["corrected"])), np.rot90(page_image, -1)
+    )
+    restored = repo.rotate(page["id"], 0)
+    np.testing.assert_array_equal(cv2.imread(str(tmp_path / restored["corrected"])), page_image)
+    repo.rotate(page["id"], 270)
+    corners = [[120, 40], [690, 40], [690, 560], [120, 560]]
+    repo.recrop(page["id"], corners)
+    saved = SQLiteRepository(tmp_path).get(page["id"])
+    assert saved["rotation"] == 270
+    np.testing.assert_array_equal(
+        cv2.imread(str(tmp_path / saved["corrected"])), np.rot90(warp(page_image, corners))
+    )
+    np.testing.assert_array_equal(cv2.imread(str(tmp_path / saved["original"])), page_image)

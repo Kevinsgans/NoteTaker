@@ -165,6 +165,9 @@ def camera_worker(config, commands, responses, statuses, preview_buffer, preview
                             status["last_page"] = page["id"]
                         finally:
                             Path(request["path"]).unlink(missing_ok=True)
+                    elif action == "rotate":
+                        page = repo.rotate(request["page_id"], request["degrees"])
+                        result = {"page_id": page["id"]}
                     elif action == "recrop":
                         page = repo.recrop(request["page_id"], request["corners"])
                         result = {"page_id": page["id"]}

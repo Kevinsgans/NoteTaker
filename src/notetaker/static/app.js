@@ -109,6 +109,8 @@ async function openPage(id) {
   $("page-image").src =
     `/api/pages/${id}/image/corrected?v=${current.generation}`;
   $("original").textContent = "Show original";
+  $("rotation-control").hidden = false;
+  $("rotation").value = String(current.rotation);
   $("edit-title").value = current.effective_title;
   $("edit-tags").value = current.effective_tags.join(", ");
   $("edit-course").value = current.course;
@@ -208,8 +210,31 @@ $("retry").onclick = action(async () => {
   renderPageStatus();
   notify("Suggestions queued");
 });
+$("rotation").onchange = action(async () => {
+  const select = $("rotation");
+  const id = current.id;
+  select.disabled = $("crop").disabled = $("original").disabled = true;
+  try {
+    const page = await api(`/api/pages/${id}/rotation`, "PUT", { degrees: Number(select.value) });
+    if (current?.id === id) {
+      current = page;
+      $("page-image").src = `/api/pages/${id}/image/corrected?v=${page.generation}`;
+      renderPageStatus();
+      if (!editDirty) {
+        $("edit-title").value = page.effective_title;
+        $("edit-tags").value = page.effective_tags.join(", ");
+      }
+      notify("Rotation saved");
+    }
+    await library();
+  } finally {
+    if (current) select.value = String(current.rotation);
+    select.disabled = $("crop").disabled = $("original").disabled = false;
+  }
+});
 $("original").onclick = () => {
   original = !original;
+  $("rotation-control").hidden = original || cropping;
   $("page-image").src =
     `/api/pages/${current.id}/image/${original ? "original" : "corrected"}?v=${current.generation}`;
   $("original").textContent = original ? "Show corrected" : "Show original";
@@ -245,6 +270,7 @@ $("crop").onclick = action(async () => {
   $("page-image").hidden = true;
   canvas.hidden = false;
   cropping = true;
+  $("rotation-control").hidden = true;
   $("save-crop").hidden = true;
   $("crop-help").textContent =
     "Click the four page corners around the perimeter. Click again to restart.";
@@ -324,7 +350,11 @@ async function tick() {
       if (current) {
         const pageId = current.id;
         const refreshed = await api("/api/pages/" + pageId);
-        if (!current || current.id !== pageId) { setTimeout(tick, 600); return; }
+        if (!current || current.id !== pageId || refreshed.generation < current.generation) { setTimeout(tick, 600); return; }
+        if (refreshed.generation !== current.generation && !original && !cropping) {
+          $("page-image").src = `/api/pages/${pageId}/image/corrected?v=${refreshed.generation}`;
+          $("rotation").value = String(refreshed.rotation);
+        }
         current = refreshed;
         renderPageStatus();
         if (!editDirty) {

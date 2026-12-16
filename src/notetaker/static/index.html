@@ -61,7 +61,14 @@
     <div class="detail-grid">
       <div class="document-panel">
         <div class="image-stage"><img id="page-image" alt="Saved handwritten page" /><canvas id="crop-canvas" hidden aria-label="Click four page corners"></canvas></div>
-        <div class="document-tools"><div class="actions"><button id="original" class="secondary">Show original</button><button id="crop" class="secondary">Adjust corners</button><button id="save-crop" class="primary" hidden>Save crop</button></div><p id="crop-help" class="help"></p></div>
+        <div class="document-tools"><div class="actions"><button id="original" class="secondary">Show original</button><label id="rotation-control">Rotate
+          <select id="rotation" aria-label="Rotate corrected page clockwise">
+            <option value="0">0°</option>
+            <option value="90">90°</option>
+            <option value="180">180°</option>
+            <option value="270">270°</option>
+          </select>
+        </label><button id="crop" class="secondary">Adjust corners</button><button id="save-crop" class="primary" hidden>Save crop</button></div><p id="crop-help" class="help"></p></div>
       </div>
       <div class="metadata-panel">
         <div class="metadata-heading"><h3>Organize this page</h3><p id="page-state" class="badge"></p></div>

@@ -37,6 +37,10 @@ class EditRequest(BaseModel):
     course: str = Field(min_length=1, max_length=100)
 
 
+class RotationRequest(BaseModel):
+    degrees: Literal[0, 90, 180, 270]
+
+
 class CornerRequest(BaseModel):
     corners: list[tuple[float, float]] = Field(min_length=4, max_length=4)
 
@@ -309,6 +313,12 @@ def create_app(config, runtime=None):
     @app.put("/api/pages/{page_id}/metadata")
     def metadata(page_id: uuid.UUID, body: EditRequest):
         return runtime.repo.edit(str(page_id), **body.model_dump())
+
+    @app.put("/api/pages/{page_id}/rotation")
+    def rotation(page_id: uuid.UUID, body: RotationRequest):
+        runtime.repo.get(str(page_id))
+        result = runtime.command("rotate", page_id=str(page_id), degrees=body.degrees)
+        return runtime.repo.get(result["page_id"])
 
     @app.put("/api/pages/{page_id}/corners")
     def corners(page_id: uuid.UUID, body: CornerRequest):
